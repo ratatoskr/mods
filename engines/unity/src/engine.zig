@@ -40,7 +40,7 @@ pub const Engine = struct {
         .set_fov = .{ "UnityEngine.Camera", "set_fieldOfView" },
         .frame_count = .{ "UnityEngine.Time", "get_frameCount" },
         .world_to_camera = .{ "UnityEngine.Camera", "get_worldToCameraMatrix_Injected", "INTERNAL_get_worldToCameraMatrix" },
-        .projection = .{ "UnityEngine.Camera", "get_projectionMatrix_Injected", "INTERNAL_get_projectionMatrix" },
+        .projection = .{ "UnityEngine.Camera", "get_nonJitteredProjectionMatrix_Injected", "INTERNAL_get_nonJitteredProjectionMatrix", "get_projectionMatrix_Injected", "INTERNAL_get_projectionMatrix" },
         .local_to_world = .{ "UnityEngine.Transform", "get_localToWorldMatrix_Injected", "INTERNAL_get_localToWorldMatrix" },
     };
 
