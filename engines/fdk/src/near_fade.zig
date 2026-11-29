@@ -1,7 +1,5 @@
-//! Characters fade out at once when the camera gets too close, and back in over the world's time.
-//! While slowed that's slow, so they get the camera's pace instead.
-//! Lens can keep them from fading at all. Both are mid hooks, since detours could clobber registers
-//! the game keeps across these calls. For any game's types, `G`.
+//! Characters fade near the camera and back in over the world's time, so they get the camera's pace
+//! while slowed, and Lens can stop it. Mid hooks, since detours could clobber the game's registers.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -28,8 +26,7 @@ pub fn NearFade(comptime G: type, comptime Speed: type) type {
         update: ?sdk.hooks.MidHook = null,
         set: ?sdk.hooks.MidHook = null,
 
-        /// The character `updateNearFade` is on, for `nearFadeSet` further in. It calls itself for
-        /// attached ones only after that.
+        /// The character `updateNearFade` is on, for `nearFadeSet` further in.
         threadlocal var fading: ?*Chara = null;
 
         pub fn start(self: *Self) void {
@@ -52,8 +49,7 @@ pub fn NearFade(comptime G: type, comptime Speed: type) type {
             return sdk.hooks.createMidWith(try address(), callback, self, .{ .enabled = true });
         }
 
-        /// At its start: the character in rcx, `dt` in xmm1. Characters update from jobs that can
-        /// outlast the game's update, so ours is always taken out, since their time always has it.
+        /// At its start: the character in rcx, `dt` in xmm1, which always has ours to take out.
         fn onUpdate(cpu: *sdk.hooks.CpuContext, self: *Self) void {
             fading = @ptrFromInt(cpu.rcx);
             cpu.xmm1.setScalarF32(cpu.xmm1.scalarF32() / self.speed.appliedFactor());

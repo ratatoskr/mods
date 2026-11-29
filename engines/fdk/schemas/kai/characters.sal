@@ -30,21 +30,18 @@ struct ModelInstance {
     [0x48]
     DagNode* root;
 
-    // What the model update tells once it's animated, before `updateModifiers`. Characters have
-    // one, props don't.
+    // Told once the model's animated. Characters have one, props don't.
     [0xD8]
     usize listener;
 
-    // What's attached to it, like weapons, as `Attachment*`s, each placed on one of its bones right
-    // after `updateModifiers`
+    // What's attached to it, like weapons, as `Attachment*`s, placed after `updateModifiers`
     [0x100]
     usize attachments;
 
     [0x108]
     usize attachment_count;
 
-    // IK and the other bone controllers, then dynamic bones like ears, tails and hair. The models
-    // attached to it, like accessories, are placed after this.
+    // IK, then dynamic bones like hair. What's attached is placed after.
     [Sig("40 53 55 56 57 41 57 48 81 EC ?? ?? ?? ?? 48 8B 99")]
     void updateModifiers(f32 dt, usize context, ?f32* step);
 }
@@ -58,14 +55,13 @@ struct Attachment {
     [0x10]
     DagNode* bone;
 
-    // Places its model on the bone as the bone is now, then updates the model, running its
-    // modifiers too only with `modifiers`. `context` and `step` are the model update's, or 0.
+    // Places its model on the bone and updates it, modifiers too with `modifiers`. `context` and
+    // `step` are the model update's, or 0.
     [Sig("E8 ?? ?? ?? ?? 48 83 C3 ?? 49 3B DF 75 ?? 48 8B 5F", Rip)]
     void place(f32 dt, usize context, usize step, bool modifiers);
 }
 
-// fdk::DAGNode, one per bone. A tree of first children and next siblings. The root's siblings are
-// other things in the scene.
+// fdk::DAGNode, one per bone: first children and next siblings.
 [Size(0x180)]
 struct DagNode {
     [0x08]

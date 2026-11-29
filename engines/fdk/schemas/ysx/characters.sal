@@ -2,26 +2,22 @@ namespace YsX;
 
 // fdk::ModelInstance
 struct ModelInstance {
-    // Its node, named after the model file. Its first child is the model's `world` node, with the
-    // skeleton under it.
+    // Its node, named after the model file. The skeleton's under its first child.
     [0x48]
     DagNode* root;
 
-    // What the model update tells once it's animated, before `updateModifiers`. Characters have
-    // one, props don't.
+    // Told once the model's animated. Characters have one, props don't.
     [0xD8]
     usize listener;
 
-    // What's attached to it, like weapons, as `Attachment*`s, each placed on one of its bones right
-    // after `updateModifiers`
+    // What's attached to it, like weapons, as `Attachment*`s, placed after `updateModifiers`
     [0x100]
     usize attachments;
 
     [0x108]
     usize attachment_count;
 
-    // IK and the other bone controllers, then dynamic bones like ears, tails and hair. The models
-    // attached to it, like accessories, are placed after this.
+    // IK, then dynamic bones like hair. What's attached is placed after.
     [Sig("48 89 5C 24 ?? 48 89 6C 24 ?? 56 57 41 54 48 81 EC")]
     void updateModifiers(f32 dt, usize context, ?f32* step);
 }
@@ -68,12 +64,10 @@ struct Attachment {
     [0x10]
     DagNode* bone;
 
-    // Its placing (at 40 55 53 56 57 41 56 48 8D AC 24) is left out: it runs the model's physics,
-    // which then swing as it's moved while paused. It's followed by hand instead.
+    // No placing: the game's runs the model's physics, which swing while paused, so it's followed by hand.
 }
 
-// fdk::DAGNode, one per bone. A tree of first children and next siblings. Its transform's 0x10
-// further on than Horizon's.
+// fdk::DAGNode, one per bone: first children and next siblings.
 [Size(0x1C0)]
 struct DagNode {
     [0x08]

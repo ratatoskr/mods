@@ -1,6 +1,6 @@
 //! Unreal's game thread, through `ProcessEvent`. The game calls it many times a frame on its game
-//! thread, for Blueprints, widgets and events, so the first call after each Wraith frame ticks
-//! Wraith there. That's where engine calls are safe, like other UFunctions through `call`.
+//! thread, so Wraith ticks there, where engine calls like `call` are safe: on the first call after
+//! our camera modifier's, once a game frame, or without one, after each frame shown.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -19,6 +19,10 @@ pub const Loop = struct {
     /// Game thread only.
     ticked_frame: u64 = 0,
     ticking: bool = false,
+    /// From `frameDone`, so the next call ticks. Game thread.
+    frame_done: bool = false,
+    /// `frames` at the last `frameDone`
+    driven_frame: u64 = 0,
     /// 0 till it's worked out.
     game_thread: sdk.atomic.Value(u32) = .init(0),
     votes: Votes = .{},
@@ -128,6 +132,15 @@ pub const Loop = struct {
         return id != 0 and id == std.Thread.getCurrentId();
     }
 
+    /// Game thread, once a game frame, from our camera modifier.
+    pub fn frameDone(self: *Loop) void {
+        self.frame_done = true;
+        self.driven_frame = self.frames.load(.acquire);
+    }
+
+    /// Frames shown without a `frameDone` before those tick instead.
+    const fallback_after = 2;
+
     /// Game thread only, like from a tick.
     pub fn call(self: *Loop, object: usize, function: usize, params: []u8) void {
         const h = self.hook orelse return;
@@ -164,7 +177,9 @@ pub const Loop = struct {
             return;
         }
         const f = self.frames.load(.acquire);
-        if (f == self.ticked_frame) return;
+        if (self.frame_done) {
+            self.frame_done = false;
+        } else if (f == self.ticked_frame or f -% self.driven_frame <= fallback_after) return;
         self.ticked_frame = f;
         self.ticking = true;
         defer self.ticking = false;

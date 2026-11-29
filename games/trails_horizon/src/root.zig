@@ -13,8 +13,7 @@ pub const panic = sdk.panic;
 
 const log = sdk.log.scoped(.trails_horizon);
 
-/// The game's tweaks and party window. The FDK plugin does the camera, posing, speed, clean shot,
-/// Look and ticks on the game's thread.
+/// The game's tweaks and party window. The FDK plugin does the rest.
 pub const Plugin = struct {
     ctx: *sdk.Context = undefined,
     mira_tweaks: Mira = .{},

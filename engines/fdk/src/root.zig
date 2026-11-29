@@ -1,8 +1,5 @@
-//! Falcom's FDK, the engine under Trails through Daybreak, Trails beyond the Horizon, the Trails in
-//! the Sky remakes and Ys X. Its own classes are `fdk::`, with a game layer over them: `ed9::` for
-//! Daybreak and Horizon, `sora::` for the Sky remakes, a fork of it, and `ysX::` for Ys X. Their
-//! layouts shift from game to game, so each game has its own schemas, in its own namespace, and the
-//! code's the same for all of them.
+//! Falcom's FDK, under Trails through Daybreak, Horizon, the Sky remakes and Ys X. Layouts shift
+//! between games, so each has its own schemas and the code's shared.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -21,8 +18,7 @@ const log = sdk.log.scoped(.fdk);
 
 /// What differs between games beyond their schemas.
 const Options = struct {
-    /// The layers each frame's 2D pass draws the HUD and menus on, the 3D UI over people included.
-    /// Horizon's, which Daybreak's are taken to be the same as.
+    /// The layers the 2D pass draws the HUD and menus on. Horizon's and Daybreak's.
     screen_layers: []const i32 = &.{ 0, 5, 10, 15, 19, 20, 21, 85, 90, 95, 96, 100 },
     /// See `Speed`
     scale_once: bool = false,
@@ -122,8 +118,7 @@ const Games = union(Game) {
     ysx: Parts(schema.YsX, ysx),
 };
 
-/// Ys X's 2D pass names its layers: the UI's default, before the fade, after it, messages, the message
-/// log, the main menu, before its effects, and after everything. The fades stay, 3, 12 and 13.
+/// Ys X's UI layers, without its fades, 3, 12 and 13.
 const ysx: Options = .{ .screen_layers = &.{ 0, 2, 4, 5, 8, 9, 10, 15 }, .two_clocks = true };
 
 /// The Sky remakes draw the same layers, without 10, and take the scale back out inline.

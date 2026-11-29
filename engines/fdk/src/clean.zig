@@ -1,6 +1,4 @@
-//! Clean shot: hides the HUD and menus while it's on, by skipping the UI's layers in each frame's 2D
-//! pass. What draws into textures, like portraits, still does. For any game's types, `G`, and the
-//! layers it draws the HUD and menus on.
+//! Clean shot: hides the HUD and menus by skipping their layers in the 2D pass. For any game's `G`.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");

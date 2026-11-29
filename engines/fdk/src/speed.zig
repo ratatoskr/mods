@@ -1,11 +1,6 @@
-//! Game speed through the game's own time scale, the one High Speed Mode uses, so Wraith's speed
-//! goes on top of it. The world's time changes, while play time, the frame rate, the menus and HUD
-//! and the game's camera carry on at their own pace.
-//!
-//! At 0 the game's update doesn't run at all, so the world stops dead, physics and all, and what
-//! keeps going, the camera and posing, runs from `while_paused` instead, unless the camera needs the
-//! update, see `two_clocks`. For any game's types, `G`. The camera's pace is `ownPace`, which the
-//! camera asks.
+//! Game speed through the game's own time scale, High Speed Mode's, so the world's time changes while
+//! the UI and camera keep theirs. At 0 the update doesn't run, and the camera and posing run from
+//! `while_paused`, unless `two_clocks`. For any game's `G`.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -16,8 +11,7 @@ pub const Paused = struct {
     run: *const fn (ctx: *anyopaque, dt: f32) void,
 };
 
-/// For a game whose time scale isn't known yet: no slowing or pausing, and the camera keeps the
-/// game's pace.
+/// For a game whose time scale isn't known yet.
 pub const Off = struct {
     /// Never counts, since nothing knows when the game updates
     updates: sdk.atomic.Value(u32) = .init(0),
@@ -48,14 +42,9 @@ pub const Off = struct {
 /// The slowest ours goes short of 0. Some games divide by their scale, like Daybreak II's timers.
 const min_factor = 1e-7;
 
-/// `scale_once`: only the update's own call to the scale has ours, for games like Sky that take the
-/// scale back out inline for timers that keep their own pace, so those still follow ours. It's
-/// changed right after that call, rather than by hooking the scale, since Sky's callers keep values
-/// in registers across it that a detour may clobber.
-///
-/// `two_clocks`: the update hands on the frame's time both as it is and scaled, like Ys X's, and the
-/// world takes the scaled one while the camera takes the other. Then pausing only scales the world to
-/// next to nothing, as the update still has to run for the camera.
+/// `scale_once`: only the update's own call to the scale gets ours, changed right after it, for Sky.
+/// `two_clocks`: the update hands on time both as is and scaled, like Ys X's, so pausing scales the
+/// world to nearly nothing, as the camera needs the update.
 pub fn Speed(comptime G: type, comptime scale_once: bool, comptime two_clocks: bool) type {
     if (!@hasDecl(G, "Application") or !@hasDecl(G, "HighSpeed")) return Off;
     return struct {
@@ -67,8 +56,7 @@ pub fn Speed(comptime G: type, comptime scale_once: bool, comptime two_clocks: b
         /// Some games give the UI the frame's own time already, like Sky
         const has_ui = @hasDecl(G, "UiManager");
         const UiHook = if (has_ui) sdk.hooks.FnHook(G.UiManager.Fns.update) else void;
-        /// Some games take their own scale back out for timers that keep their own pace, which ours
-        /// isn't part of. Others don't, like Daybreak.
+        /// Some games take their scale back out for timers, which ours isn't part of
         const has_unscaled = @hasDecl(Application.Fns, "unscaled");
         const UnscaledHook = if (has_unscaled) sdk.hooks.FnHook(Application.Fns.unscaled) else void;
 
@@ -80,14 +68,11 @@ pub fn Speed(comptime G: type, comptime scale_once: bool, comptime two_clocks: b
         unscaled: UnscaledHook = undefined,
         in_game: InGameHook = undefined,
         ui: UiHook = undefined,
-        /// In the game's update while playing, the only one ours scales. The game thread writes,
-        /// its workers read.
+        /// In the game's update while playing. The game thread writes, its workers read.
         updating: sdk.atomic.Value(bool) = .init(false),
-        /// Ours as the game's update last took it, as f32 bits, for taking it back out of the time
-        /// the update hands on. Ours can change partway through one.
+        /// Ours as the update last took it, as f32 bits, for taking it back out.
         applied: sdk.atomic.Value(u32) = .init(@bitCast(@as(f32, 1))),
-        /// The game's updates so far, so what it updated last can be told apart. The game thread
-        /// writes, its workers read.
+        /// The game's updates so far. The game thread writes, its workers read.
         updates: sdk.atomic.Value(u32) = .init(0),
         while_paused: ?Paused = null,
         /// Wraith's ticks, which the game's update drives so plugins' `onTick` runs on its thread.
@@ -183,8 +168,7 @@ pub fn Speed(comptime G: type, comptime scale_once: bool, comptime two_clocks: b
             hook.original()(ui, self.ownPace(dt));
         }
 
-        /// `dt` without ours, for what keeps going while the world's slowed. The game's own factors
-        /// stay, like its pauses for events, which some cameras need to sit out.
+        /// `dt` without ours, for what keeps going while the world's slowed.
         pub fn ownPace(self: *const Self, dt: f32) f32 {
             if (two_clocks) return dt;
             return if (self.updating.load(.acquire)) dt / self.appliedFactor() else dt;

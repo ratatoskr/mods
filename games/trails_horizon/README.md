@@ -2,7 +2,7 @@
 
 For The Legend of Heroes: Trails beyond the Horizon (Kai no Kiseki).
 
-- Needs the Falcom FDK plugin, which does the free camera, posing, game speed, clean shot and Look, and runs other plugins' `threads.onTick` on the game's own thread.
+- Needs the Falcom FDK plugin, for the camera, posing, game speed, clean shot and Look.
 - Tweaks, under headings in the Tweaks window:
   - **Money & points**: change Mira, G-Tokens, Medals, Sepith and gourmet points, and see play time.
   - **Story**: change the L.G.C. alignment, Connect and SP.

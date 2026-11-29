@@ -1,8 +1,6 @@
-//! The game's camera, right after the camera manager sets it each frame. The free camera gets to move
-//! it, Lens sets its near clip and shift, then it's Wraith's view of the game, for posing
-//! and anything else drawing over the world. For any game's types, `G`, with a `CameraManager` and
-//! `Camera` of its own layout. A manager either holds the camera and applies one of its controllers
-//! to it, like Daybreak's, or is the camera, like Ys X's, and just updates.
+//! The game's camera, right after its manager sets it each frame: the free camera moves it, Lens sets
+//! its near clip and shift, then it's Wraith's view. For any game's types, `G`. A manager either
+//! applies one of its controllers, like Daybreak's, or is the camera, like Ys X's.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -26,8 +24,7 @@ const Lens = struct {
 const entity = 0;
 const space: sdk.scene.Space = .{ .up = .pos_y, .look = .neg_z, .left_handed = false, .metre = 1 };
 
-/// `Speed` is the game's `speed.Speed`, which the camera asks for its own pace, and `NearFade` its
-/// `near_fade.NearFade`, which Lens can switch.
+/// `Speed` gives the camera its own pace, and Lens switches `NearFade`.
 pub fn Camera(comptime G: type, comptime Speed: type, comptime NearFade: type) type {
     return struct {
         const Self = @This();
@@ -48,8 +45,7 @@ pub fn Camera(comptime G: type, comptime Speed: type, comptime NearFade: type) t
         /// The camera keeps its own pace while the world's slowed or paused
         speed: ?*const Speed = null,
         near_fade: ?*NearFade = null,
-        /// Look, set each frame after the camera, so it can focus ahead of it. Only for
-        /// games whose graphics are known.
+        /// Look, set after the camera so it can focus ahead of it
         look: if (has_look) ?*Look(G) else void = if (has_look) null else {},
         apply: ApplyHook = undefined,
         lock: sdk.sync.RwLock = .{},
@@ -59,8 +55,7 @@ pub fn Camera(comptime G: type, comptime Speed: type, comptime NearFade: type) t
         lens_section: ?W.Contribution = null,
         // Game thread
         gave: ?Gave = null,
-        /// The manager and controller the game last applied, for applying it while the world's
-        /// stopped. Game thread.
+        /// What the game last applied, to apply while the world's stopped. Game thread.
         last: ?struct { manager: *Manager, index: i32 } = null,
 
         pub fn start(self: *Self) !void {

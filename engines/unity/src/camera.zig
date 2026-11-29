@@ -405,8 +405,7 @@ pub const Camera = struct {
         };
     }
 
-    /// Puts every camera in Wraith's scene, named, with where it is, and takes the gone ones out. The
-    /// one being steered is put there once it's applied, by `publishView`.
+    /// Puts every camera in Wraith's scene and takes the gone ones out. The one steered goes by `publishView`.
     fn tell(self: *Camera) !void {
         const steering = self.target();
         for (self.found.items) |*f| {

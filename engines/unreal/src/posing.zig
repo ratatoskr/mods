@@ -8,6 +8,9 @@
 //! games use to animate far or minor characters less. In a paused world they're kept ticking with
 //! their animation's rate at 0, along with meshes that copy their bones, like clothes. It all goes
 //! back as posing closes. Blend shapes, morph targets in Unreal, go through morphs.zig.
+//!
+//! A mesh attached to a posed one, like a sword in a hand's socket, is an object attached to the
+//! socket's bone. One that isn't animated is one bone: its place on what it hangs off.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -30,6 +33,13 @@ const log = sdk.log.scoped(.unreal);
 const release_after = 3;
 /// Writes remembered for each bone. Unreal 4.18 passes three arrays around.
 const wrote_kept = 4;
+/// Components climbed looking for the posed mesh one's attached to.
+const max_climb = 8;
+/// How deep under a posed mesh it looks for ones that aren't animated.
+const max_attached_depth = 3;
+/// Ticks a placed one goes unposed before it gets the game's place back.
+const placed_stale = 2;
+
 
 pub const Offsets = struct {
     bone_name: Unreal.Call,
@@ -51,6 +61,26 @@ pub const Offsets = struct {
     /// `LeaderPoseComponent`, `MasterPoseComponent` before UE5.1, a weak pointer to the mesh a
     /// mesh copies its bones from.
     leader: ?usize,
+    /// `SceneComponent.AttachParent` and `AttachSocketName`, what a component hangs off and where.
+    attach_parent: ?usize,
+    attach_socket: ?usize,
+    /// `SkinnedMeshComponent.GetSocketBoneName`, the bone a socket's on.
+    socket_bone: ?Unreal.Call,
+    /// For held meshes that aren't animated: what's attached, its place, and getting and setting it.
+    attach_children: ?usize,
+    relative_location: ?usize,
+    relative_rotation: ?usize,
+    relative_scale: ?usize,
+    socket_transform: ?Unreal.Call,
+    set_relative: ?Unreal.Call,
+};
+
+/// Where an entity's bones are read and written.
+const Source = union(enum) {
+    /// The bones the game's just animated, in its mesh's space
+    animated: usize,
+    /// One bone, the component's place on what it hangs off, for a mesh that isn't animated
+    placed: usize,
 };
 
 /// A character's skeleton, and what it was before posing's edits.
@@ -62,8 +92,12 @@ const Skeleton = struct {
     /// Its mesh's slot in the object array, to tell it's still there without reading it.
     slot: u32,
     bones: []sdk.scene.Bone,
-    /// As the game last animated it.
+    /// As the game last animated or placed it.
     base: []Mat4,
+    /// One bone, its place. Nothing sets it again, so it gets the game's back once it isn't posed.
+    placed: bool = false,
+    /// `Posing.ticks` when it was last posed
+    posed_at: u32 = 0,
     edited: bool = false,
     /// Hashes of what posing last wrote into each bone, the last few times, 0 where it didn't.
     wrote: [][wrote_kept]u64,
@@ -71,6 +105,13 @@ const Skeleton = struct {
     /// Its blend shapes, over it and the meshes that follow it.
     shapes: []morphs_.Shape = &.{},
     shape_list: []sdk.scene.Shape = &.{},
+    /// The posed mesh it's attached to, else 0, and the socket and bone there.
+    holder: usize = 0,
+    socket: FName = .{ .index = 0, .number = 0 },
+    /// Its holder's been looked for
+    checked: bool = false,
+    bone_buf: [64]u8 = undefined,
+    bone_len: u8 = 0,
     arena: std.heap.ArenaAllocator,
 };
 
@@ -137,6 +178,8 @@ pub const Posing = struct {
     held: std.ArrayList(Held) = .empty,
     /// Every mesh that follows another, found as posing opens and as the world pauses.
     followers: std.ArrayList(Follower) = .empty,
+    /// Counts `tick`s, for telling what wasn't posed lately.
+    ticks: u32 = 0,
     was_active: bool = false,
     was_paused: bool = false,
     release_in: u8 = 0,
@@ -145,14 +188,14 @@ pub const Posing = struct {
     /// Null without posing.
     pub fn find(ue: *const Unreal, loop: *Loop, meshes: *Meshes, world: *const World, missing: *[]const u8) !?Posing {
         const service = (sdk.wraith.root() orelse return null).posing();
-        const names = [_][]const u8{ "SkinnedMeshComponent", "SkeletalMeshComponent", "ActorComponent", "TickFunction" };
+        const names = [_][]const u8{ "SkinnedMeshComponent", "SkeletalMeshComponent", "ActorComponent", "TickFunction", "SceneComponent" };
         var found: [names.len]usize = undefined;
         ue.findIn("/Script/Engine", &names, &found);
         for (names[0..3], found[0..3]) |n, f| if (f == 0) {
             missing.* = n;
             return error.MissingClass;
         };
-        const skinned, const skeletal, const component, const tick_function = found;
+        const skinned, const skeletal, const component, const tick_function, const scene = found;
         var ignored: []const u8 = "";
         const tick_at = if (tick_function != 0) ue.offsetOf(component, "PrimaryComponentTick") else null;
         const off: Offsets = .{
@@ -167,6 +210,15 @@ pub const Posing = struct {
             .interval = if (tick_at) |t| if (ue.offsetOf(tick_function, "TickInterval")) |i| t + i else null else null,
             .skinned = skinned,
             .leader = ue.offsetOf(skinned, "LeaderPoseComponent") orelse ue.offsetOf(skinned, "MasterPoseComponent"),
+            .attach_parent = if (scene != 0) ue.offsetOf(scene, "AttachParent") else null,
+            .attach_socket = if (scene != 0) ue.offsetOf(scene, "AttachSocketName") else null,
+            .socket_bone = ue.callOf(skinned, "GetSocketBoneName", &.{ "InSocketName", "ReturnValue" }, &ignored) catch null,
+            .attach_children = if (scene != 0) ue.offsetOf(scene, "AttachChildren") else null,
+            .relative_location = if (scene != 0) ue.offsetOf(scene, "RelativeLocation") else null,
+            .relative_rotation = if (scene != 0) ue.offsetOf(scene, "RelativeRotation") else null,
+            .relative_scale = if (scene != 0) ue.offsetOf(scene, "RelativeScale3D") else null,
+            .socket_transform = if (scene != 0) ue.callOf(scene, "GetSocketTransform", &.{ "InSocketName", "TransformSpace", "ReturnValue" }, &ignored) catch null else null,
+            .set_relative = if (scene != 0) ue.callOf(scene, "K2_SetRelativeTransform", &.{ "NewTransform", "bTeleport" }, &ignored) catch null else null,
         };
         if (off.tickable == null or off.rate == null) log.info("Posing while the world's paused won't show, since this Unreal's missing SetTickableWhenPaused or GlobalAnimRateScale", .{});
         var morph_missing: []const u8 = "";
@@ -205,14 +257,18 @@ pub const Posing = struct {
         if (self.active and (!self.was_active or (paused and !self.was_paused))) self.findFollowers();
         // Closed, nothing's posed, so the blend shapes go back to the game's
         if (self.was_active and !self.active) self.unshapeAll();
+        self.ticks +%= 1;
+        self.unplace(false);
         self.was_active = self.active;
         self.holdWhileOpen(paused);
         self.was_paused = paused;
-        // A skeleton of a mesh the game's done with, one a tick
+        // One gone or no longer posed, one a tick
         var it = self.skeletons.iterator();
         while (it.next()) |kv| {
-            if (self.meshes.get(kv.key_ptr.*) != null) continue;
-            kv.value_ptr.arena.deinit();
+            const sk = kv.value_ptr;
+            const done = if (sk.placed) !sk.edited and self.ticks -% sk.posed_at > placed_stale else self.meshes.get(kv.key_ptr.*) == null;
+            if (!done) continue;
+            sk.arena.deinit();
             self.skeletons.removeByPtr(kv.key_ptr);
             break;
         }
@@ -225,46 +281,168 @@ pub const Posing = struct {
         self.pose(component);
     }
 
-    /// Hands posing the bones the game's just animated, and writes back what it changes.
+    /// Hands posing the bones the game's just animated, then what it holds that isn't.
     fn pose(self: *Posing, component: usize) void {
         const mesh = self.meshes.get(component) orelse return;
         const bones = self.meshes.bones.justAnimated(component) orelse return;
         const sk = self.skeletonOf(component, bones.count) orelse return;
-        const layout = self.meshes.bones.layout;
+        self.poseFrom(component, sk, .{ .animated = bones.data }, mesh.to_world);
+        if (sk.shapes.len > 0 and self.skeletons.getPtr(component) != null) self.poseShapes(component, sk);
+        self.poseAttached(component, component, 0);
+    }
+
+    /// Hands posing `sk`'s bones from `source`, in `to_world`'s space, and writes back changes.
+    fn poseFrom(self: *Posing, component: usize, sk: *Skeleton, source: Source, to_world: Mat4) void {
         const n = sk.count;
-        const stride = layout.size();
         const s = self.scratch;
         const input = Scratch.room(Mat4, &s.input, n) orelse return;
         const matrices = Scratch.room(Mat4, &s.matrices, n) orelse return;
         const stales = Scratch.room(bool, &s.stale, n) orelse return;
-        // Bones the game didn't animate again still have what posing wrote, like ones nothing's
+        // Bones the game didn't set again still have what posing wrote, like ones nothing's
         // skinned to, which Unreal never animates, or all of them when it calls this without
-        // animating. They start from as they were last animated instead.
+        // animating. They start from as the game last set them instead.
         for (input, stales, sk.wrote, 0..) |*m, *stale, wrote, i| {
-            const at = bones.data + i * stride;
             // Only bones posing's written lately can have its writes in
             const written = std.mem.indexOfNone(u64, &wrote, &.{0}) != null;
-            stale.* = written and std.mem.indexOfScalar(u64, &wrote, boneHash(at, stride)) != null;
+            stale.* = written and std.mem.indexOfScalar(u64, &wrote, self.mark(source, i)) != null;
             if (stale.*) m.* = sk.base[i] else {
-                m.* = layout.read(at);
+                m.* = self.read(source, i);
                 sk.base[i] = m.*;
             }
         }
         @memcpy(matrices, input);
-        sdk.scene.setCharacter(component, sk.name, mesh.to_world, sk.bones);
-        self.service.pose(sdk.scene.character(component), &matrices[0]);
+        self.findHolder(component, sk);
+        sk.posed_at = self.ticks;
+        const id = self.idOf(component);
+        sdk.scene.setSkeleton(id, sk.name, to_world, sk.bones);
+        if (sk.holder != 0) sdk.scene.setAttached(id, self.idOf(sk.holder), sk.bone_buf[0..sk.bone_len]);
+        self.service.pose(id, &matrices[0]);
         sk.edited = false;
         // Unreal passes arrays around, so a bone can have what posing wrote a few frames back
         sk.ring = (sk.ring + 1) % wrote_kept;
         for (matrices, input, stales, sk.wrote, 0..) |m, in, stale, *wrote, i| {
-            const at = bones.data + i * stride;
             const changed = !m.approxEql(in, 1e-6);
             // A stale bone has an old edit in, which may be gone now
-            if (changed or stale) layout.write(at, m);
-            wrote[sk.ring] = if (changed) boneHash(at, stride) else 0;
+            if (changed or stale) self.write(source, i, m);
+            wrote[sk.ring] = if (changed) self.mark(source, i) else 0;
             sk.edited = sk.edited or changed;
         }
-        if (sk.shapes.len > 0) self.poseShapes(component, sk);
+    }
+
+    fn read(self: *const Posing, source: Source, i: usize) Mat4 {
+        const layout = self.meshes.bones.layout;
+        return switch (source) {
+            .animated => |data| layout.read(data + i * layout.size()),
+            .placed => |component| self.relativeOf(component),
+        };
+    }
+
+    fn write(self: *Posing, source: Source, i: usize, m: Mat4) void {
+        const layout = self.meshes.bones.layout;
+        switch (source) {
+            .animated => |data| layout.write(data + i * layout.size(), m),
+            .placed => |component| self.setRelative(component, m),
+        }
+    }
+
+    /// Bone `i` now, to tell if it's what posing wrote.
+    fn mark(self: *const Posing, source: Source, i: usize) u64 {
+        const layout = self.meshes.bones.layout;
+        switch (source) {
+            .animated => |data| return boneHash(data + i * layout.size(), layout.size()),
+            .placed => |component| {
+                const size: usize = if (layout.doubles) 3 * @sizeOf(f64) else 3 * @sizeOf(f32);
+                var h: std.hash.Wyhash = .init(0);
+                for ([_]usize{ self.off.relative_location.?, self.off.relative_rotation.?, self.off.relative_scale.? }) |at| {
+                    h.update(@as([*]const u8, @ptrFromInt(component + at))[0..size]);
+                }
+                return h.final();
+            },
+        }
+    }
+
+    /// The meshes attached under `at` that aren't animated, each as one bone.
+    fn poseAttached(self: *Posing, mesh: usize, at: usize, depth: usize) void {
+        const o = self.off;
+        if (o.attach_children == null or o.relative_location == null or o.relative_rotation == null or o.relative_scale == null or o.socket_transform == null or o.set_relative == null) return;
+        const kids: Unreal.TArray = self.ue.mem.live(Unreal.TArray, at + o.attach_children.?);
+        if (kids.data == 0 or kids.num <= 0) return;
+        const list: [*]const usize = @ptrFromInt(kids.data);
+        for (list[0..@intCast(kids.num)]) |kid| {
+            if (kid == 0 or self.ue.isA(kid, "SkinnedMeshComponent")) continue;
+            if (self.ue.isA(kid, "MeshComponent")) self.posePlaced(kid);
+            if (depth + 1 < max_attached_depth) self.poseAttached(mesh, kid, depth + 1);
+        }
+    }
+
+    /// A mesh that isn't animated, as one bone on what it hangs off.
+    fn posePlaced(self: *Posing, component: usize) void {
+        const parent = self.ue.mem.live(usize, component + self.off.attach_parent.?);
+        if (parent == 0) return;
+        const on = self.socketWorld(parent, self.socketOf(component)) orelse return;
+        const sk = self.placedSkeleton(component) orelse return;
+        self.poseFrom(component, sk, .{ .placed = component }, on);
+    }
+
+    fn socketOf(self: *const Posing, component: usize) FName {
+        return self.ue.nameFrom(@as([*]const u8, @ptrFromInt(component + self.off.attach_socket.?))[0..self.ue.name_size]);
+    }
+
+    /// Placed ones not posed lately, or all with `all` or posing closed, get the game's place back.
+    fn unplace(self: *Posing, all: bool) void {
+        var it = self.skeletons.iterator();
+        while (it.next()) |kv| {
+            const sk = kv.value_ptr;
+            if (!sk.placed or !sk.edited) continue;
+            if (!all and self.active and self.ticks -% sk.posed_at <= placed_stale) continue;
+            sk.edited = false;
+            const component = kv.key_ptr.*;
+            if (!self.ue.objects.isAt(component, sk.slot)) continue;
+            const source: Source = .{ .placed = component };
+            if (std.mem.indexOfScalar(u64, &sk.wrote[0], self.mark(source, 0)) != null) self.write(source, 0, sk.base[0]);
+            sk.wrote[0] = @splat(0);
+        }
+    }
+
+    /// Its place on what it hangs off, from its location, rotation in degrees, and scale.
+    fn relativeOf(self: *const Posing, component: usize) Mat4 {
+        const doubles = self.meshes.bones.layout.doubles;
+        const loc = self.vector(component + self.off.relative_location.?, doubles);
+        const rot = self.vector(component + self.off.relative_rotation.?, doubles);
+        const scale = self.vector(component + self.off.relative_scale.?, doubles);
+        return .transform(loc, @import("camera.zig").quatOf(.{ rot.x, rot.y, rot.z }), scale);
+    }
+
+    /// Three floats, or doubles from UE5 on.
+    fn vector(self: *const Posing, at: usize, doubles: bool) sdk.math.Vec3 {
+        if (doubles) {
+            const v = self.ue.mem.live([3]f64, at);
+            return .{ .x = @floatCast(v[0]), .y = @floatCast(v[1]), .z = @floatCast(v[2]) };
+        }
+        const v = self.ue.mem.live([3]f32, at);
+        return .{ .x = v[0], .y = v[1], .z = v[2] };
+    }
+
+    /// Where `socket` of `component` is in the world, or the component itself for None.
+    fn socketWorld(self: *Posing, component: usize, socket: FName) ?Mat4 {
+        const c = self.off.socket_transform.?;
+        var p: [256]u8 align(16) = @splat(0);
+        if (c.size > p.len) return null;
+        self.ue.putName(p[c.params[0]..], socket);
+        // RTS_World
+        p[c.params[1]] = 0;
+        self.loop.call(component, c.function, p[0..c.size]);
+        return self.meshes.bones.layout.read(@intFromPtr(&p) + c.params[2]);
+    }
+
+    /// Its place on what it hangs off, not swept.
+    fn setRelative(self: *Posing, component: usize, place: Mat4) void {
+        const c = self.off.set_relative.?;
+        var p: [1024]u8 align(16) = @splat(0);
+        if (c.size > p.len) return;
+        self.meshes.bones.layout.write(@intFromPtr(&p) + c.params[0], place);
+        p[c.params[1]] = 1;
+        self.loop.call(component, c.function, p[0..c.size]);
     }
 
     /// Hands posing the blend shapes as the animation has them, and puts posing's over them, or
@@ -279,9 +457,53 @@ pub const Posing = struct {
         const weights = Scratch.room(f32, &s.weights, n) orelse return;
         for (sk.shapes, weights_in) |sh, *w| w.* = m.weight(anim, sh.name);
         @memcpy(weights, weights_in);
-        sdk.scene.setShapes(component, sk.shape_list);
-        self.service.shapes(sdk.scene.character(component), &weights[0]);
+        sdk.scene.set(self.idOf(component), .{ .shapes = sk.shape_list });
+        self.service.shapes(self.idOf(component), &weights[0]);
         for (sk.shapes, weights, weights_in) |*sh, w, in| m.set(sh, if (w != in) w else null);
+    }
+
+    /// A character, or an object if it's attached to one.
+    fn idOf(self: *const Posing, component: usize) sdk.scene.Id {
+        const held = if (self.skeletons.getPtr(component)) |sk| sk.holder != 0 else false;
+        return if (held) sdk.scene.object(component) else sdk.scene.character(component);
+    }
+
+    /// The posed mesh `component` hangs off, and the bone its socket's on.
+    fn findHolder(self: *Posing, component: usize, sk: *Skeleton) void {
+        const up = self.off.attach_parent orelse return;
+        const socket_at = self.off.attach_socket orelse return;
+        var at = component;
+        const holder, const socket = for (0..max_climb) |_| {
+            const parent = self.ue.mem.live(usize, at + up);
+            if (parent == 0 or parent == component) break .{ 0, FName{ .index = 0, .number = 0 } };
+            if (self.skeletons.getPtr(parent)) |p| if (p.holder != component) {
+                break .{ parent, self.ue.nameFrom(@as([*]const u8, @ptrFromInt(at + socket_at))[0..self.ue.name_size]) };
+            };
+            at = parent;
+        } else .{ 0, FName{ .index = 0, .number = 0 } };
+        if (sk.checked and holder == sk.holder and socket.index == sk.socket.index and socket.number == sk.socket.number) return;
+        sk.checked = true;
+        sk.holder = holder;
+        sk.socket = socket;
+        sk.bone_len = 0;
+        if (holder == 0) return;
+        const parent = self.skeletons.getPtr(holder).?;
+        // None is the mesh itself, so its root bone
+        var buf: [256]u8 = undefined;
+        const bone = if (socket.index == 0) parent.bones[0].name else self.ue.nameText(self.socketBone(holder, socket), &buf) orelse parent.bones[0].name;
+        sk.bone_len = @intCast(@min(bone.len, sk.bone_buf.len));
+        @memcpy(sk.bone_buf[0..sk.bone_len], bone[0..sk.bone_len]);
+    }
+
+    /// The bone `socket` of `mesh` is on, or the socket if it's a bone.
+    fn socketBone(self: *Posing, mesh: usize, socket: FName) FName {
+        const c = self.off.socket_bone orelse return socket;
+        var p: [32]u8 align(16) = @splat(0);
+        if (c.size > p.len) return socket;
+        self.ue.putName(p[c.params[0]..], socket);
+        self.loop.call(mesh, c.function, p[0..c.size]);
+        const bone = self.ue.nameFrom(p[c.params[1]..]);
+        return if (bone.index != 0) bone else socket;
     }
 
     /// Every blend shape back to the game's.
@@ -304,13 +526,14 @@ pub const Posing = struct {
         var it = self.skeletons.iterator();
         while (it.next()) |kv| {
             const sk = kv.value_ptr;
-            if (!sk.edited or !self.ue.objects.isAt(kv.key_ptr.*, sk.slot)) continue;
+            if (sk.placed or !sk.edited or !self.ue.objects.isAt(kv.key_ptr.*, sk.slot)) continue;
             sk.edited = false;
             const bones = self.meshes.bones.drawn(kv.key_ptr.*) orelse continue;
             if (bones.count != sk.total) continue;
             for (sk.base[0..sk.count], 0..) |m, i| layout.write(bones.data + i * layout.size(), m);
         }
         self.unshapeAll();
+        self.unplace(true);
         self.release();
     }
 
@@ -328,13 +551,51 @@ pub const Posing = struct {
         return if (entry.value_ptr.total == count) entry.value_ptr else null;
     }
 
+    /// A placed one's skeleton, one bone named after it.
+    fn placedSkeleton(self: *Posing, component: usize) ?*Skeleton {
+        const entry = self.skeletons.getOrPut(gpa, component) catch return null;
+        if (entry.found_existing) return entry.value_ptr;
+        entry.value_ptr.* = self.buildPlaced(component) catch {
+            self.skeletons.removeByPtr(entry.key_ptr);
+            return null;
+        };
+        return entry.value_ptr;
+    }
+
+    /// Named after its actor, unless that's what it hangs off's too, else itself.
+    fn buildPlaced(self: *Posing, component: usize) !Skeleton {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+        const owner = self.ue.mem.live(usize, component + self.ue.outerAt());
+        const parent = self.ue.mem.live(usize, component + self.off.attach_parent.?);
+        const parent_owner = if (parent != 0) self.ue.mem.live(usize, parent + self.ue.outerAt()) else 0;
+        var buf: [256]u8 = undefined;
+        const name = try a.dupe(u8, self.ue.nameOfLive(if (owner != 0 and owner != parent_owner) owner else component, &buf) orelse "?");
+        const bones = try a.alloc(sdk.scene.Bone, 1);
+        bones[0] = .{ .name = name, .parent = -1 };
+        const wrote = try a.alloc([wrote_kept]u64, 1);
+        wrote[0] = @splat(0);
+        return .{
+            .total = 1,
+            .count = 1,
+            .name = name,
+            .slot = self.ue.objects.slotOf(component),
+            .bones = bones,
+            .base = try a.alloc(Mat4, 1),
+            .placed = true,
+            .wrote = wrote,
+            .arena = arena,
+        };
+    }
+
     /// Bone names and parents, from the component, and what it's called after its actor.
     fn build(self: *Posing, component: usize) !Skeleton {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         errdefer arena.deinit();
         const a = arena.allocator();
         const total = self.meshes.numBones(component) orelse return error.NoBones;
-        if (total < 3) return error.NoBones;
+        if (total == 0) return error.NoBones;
         const n: u32 = total;
         const fnames = try a.alloc(FName, n);
         const bones = try a.alloc(sdk.scene.Bone, n);

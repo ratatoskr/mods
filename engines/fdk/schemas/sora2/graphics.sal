@@ -16,8 +16,7 @@ struct Renderer {
     ScreenFilter* negative;
 }
 
-// A value easing from `from` to `to` over `time` seconds, which `now` is. The game's setters start
-// one; setting all of it to one value holds it there.
+// A value easing from `from` to `to` over `time` seconds. All set to one value holds it there.
 [Size(0x18)]
 struct Ease {
     f32 from;

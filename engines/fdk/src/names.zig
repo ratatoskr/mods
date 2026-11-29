@@ -1,5 +1,4 @@
-//! Characters' names, from the game's name table, t_name.tbl, by chrid. For any game's types, `G`:
-//! one whose table the game looks up itself, like Ys X's, or one it's read straight from.
+//! Characters' names, from the game's t_name.tbl by chrid, through the game's lookup or read directly.
 
 const std = @import("std");
 

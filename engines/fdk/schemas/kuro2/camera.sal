@@ -10,9 +10,7 @@ struct CameraManager {
     void applyCamera(f32 dt, i32 index);
 }
 
-// fdk::Camera, a look-at camera. Y is up, and it's right-handed, looking down -Z. Matrices are
-// row-major, row-vector style, so clip = [x y z 1] * view_proj. Horizon's, without the rotation it
-// keeps after `up`, so from `view` on it's 0x30 sooner.
+// fdk::Camera, a look-at camera: Y up, right-handed, looking down -Z, row-vector matrices.
 [Size(0x180)]
 struct Camera {
     [0x08]

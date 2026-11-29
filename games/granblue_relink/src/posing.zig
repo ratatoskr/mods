@@ -1,5 +1,6 @@
 //! Posing, applied to each model's joints just while it's skinned.
-//! Faces, hair and weapons are separate models, posed as part of their body's skeleton.
+//! Faces and hair copy their body's joints, so they're posed as part of it. What sits whole on a
+//! joint, like a weapon, is an object attached to that joint, following it as it's posed.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -45,6 +46,8 @@ const Known = struct {
     at: u16 = 0,
     /// Sits on that joint, like a weapon, rather than copying the body's joints.
     whole: bool = false,
+    /// With `whole`, how posing the body last moved its joint.
+    follow: Mat4 = .identity,
     next_search: u32 = 0,
     /// Its slice of `changes`, empty till it has one.
     first_change: usize = 0,
@@ -112,7 +115,7 @@ pub const Posing = struct {
         }
         self.placeOn(known, now);
 
-        if (known.parent != 0) return self.skinMember(hook, model, frame, known);
+        if (known.parent != 0) return if (known.whole) self.skinAttached(hook, model, frame, known) else self.skinMember(hook, model, frame, known);
         self.skinCharacter(hook, model, frame, now);
     }
 
@@ -131,6 +134,36 @@ pub const Posing = struct {
         for (0..count) |j| joints[j].world = self.saved[j];
     }
 
+    /// Something on a body's joint, like a weapon, moved with it as of the body's last posing.
+    fn skinAttached(self: *Posing, hook: SkinHook, model: *Model, frame: u32, known: *Known) void {
+        const count = model.joint_count;
+        if (!self.fitCharacter(count)) return hook.original()(model, frame);
+        const joints: [*]Node = @ptrFromInt(model.joints);
+        const walked = self.walk(joints, count);
+        var n: usize = 0;
+        for (self.order[0..walked]) |j| {
+            const parent = self.parent_of[j];
+            self.body_place[j] = @intCast(n);
+            self.add(&n, "", numberOf(&joints[j]), joints[j].world.mul(known.follow), if (parent >= 0) @intCast(self.body_place[@intCast(parent)]) else -1);
+        }
+
+        @memcpy(self.posed[0..n], self.own[0..n]);
+        const id = sdk.scene.object(@intFromPtr(model));
+        var label: [32]u8 = undefined;
+        sdk.scene.setSkeleton(id, objectName(&label, model), .identity, self.bones[0..n]);
+        var bone: [8]u8 = undefined;
+        sdk.scene.setAttached(id, sdk.scene.character(known.parent), boneName(&bone, known.at));
+        self.service.pose(id, &self.posed[0]);
+
+        for (self.order[0..walked]) |j| {
+            self.saved[j] = joints[j].world;
+            joints[j].world = self.posed[self.body_place[j]];
+        }
+        model.skin_dirty = true;
+        hook.original()(model, frame);
+        for (self.order[0..walked]) |j| joints[j].world = self.saved[j];
+    }
+
     /// A body, posed with its parts.
     fn skinCharacter(self: *Posing, hook: SkinHook, model: *Model, frame: u32, now: u32) void {
         const id = @intFromPtr(model);
@@ -138,7 +171,7 @@ pub const Posing = struct {
         // Room for the body and every part that could join it, before any names go in
         var most: usize = model.joint_count;
         for (self.known.items) |*k| {
-            if (k.parent == id and isRecent(k.seen, now)) most += @as(*Model, @ptrFromInt(k.model)).joint_count;
+            if (k.parent == id and !k.whole and isRecent(k.seen, now)) most += @as(*Model, @ptrFromInt(k.model)).joint_count;
         }
         if (!self.fitCharacter(most)) return hook.original()(model, frame);
         const count = self.walk(joints, model.joint_count);
@@ -153,7 +186,7 @@ pub const Posing = struct {
 
         self.members.clearRetainingCapacity();
         for (self.known.items, 0..) |*k, slot| {
-            if (k.parent != id or !isRecent(k.seen, now)) continue;
+            if (k.parent != id or k.whole or !isRecent(k.seen, now)) continue;
             const before = n;
             if (!self.addMember(k, &n)) {
                 n = before;
@@ -172,6 +205,11 @@ pub const Posing = struct {
         self.service.pose(sdk.scene.character(id), &self.posed[0]);
 
         for (self.members.items) |slot| self.keepChanges(&self.known.items[slot]);
+        // Row vectors: what's on a joint goes from `x * before` to `x * after`
+        for (self.known.items) |*k| if (k.parent == id and k.whole) {
+            const at = self.by_number[k.at];
+            k.follow = if (at < 0) .identity else if (self.own[@intCast(at)].inverse()) |back| back.mul(self.posed[@intCast(at)]) else .identity;
+        };
         for (0..count) |j| self.by_number[numberOf(&joints[j])] = -1;
 
         for (0..count) |j| {
@@ -192,7 +230,7 @@ pub const Posing = struct {
         const count = self.walk(joints, model.joint_count);
         if (n.* + count > self.bones.len) return false;
         const on = self.by_number[known.at];
-        // Two of the same, like weapons, stay apart by where they hang
+        // Two of the same stay apart by where they hang
         var label: [16]u8 = undefined;
         var prefix: [24]u8 = undefined;
         const tag = std.fmt.bufPrint(&prefix, "{s}@{x:0>3}/", .{ objectName(&label, model), known.at }) catch "";
@@ -418,6 +456,11 @@ fn objectName(buf: []u8, model: *const Model) []const u8 {
     };
     if (prefix) |p| return std.fmt.bufPrint(buf, "{s}{x:0>4}", .{ p, id & 0xFFFF }) catch "?";
     return std.fmt.bufPrint(buf, "{x}", .{@intFromPtr(model) & 0xFFFFFF}) catch "?";
+}
+
+/// A body's bone, by its joint's number, as `add` names it.
+fn boneName(buf: []u8, number: u16) []const u8 {
+    return std.fmt.bufPrint(buf, "_{x:0>3}", .{number}) catch "?";
 }
 
 fn numberOf(node: *const Node) u16 {

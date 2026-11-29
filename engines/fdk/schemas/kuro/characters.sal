@@ -2,26 +2,22 @@ namespace Kuro;
 
 // fdk::ModelInstance
 struct ModelInstance {
-    // Its node, named after the model file, like `chr0002_c04`. Its first child is the model's
-    // `world` node, with the skeleton under it.
+    // Its node, named after the model file, like `chr0002_c04`. The skeleton's under its first child.
     [0x40]
     DagNode* root;
 
-    // What the model update tells once it's animated, before `updateModifiers`. Characters have
-    // one, props don't.
+    // Told once the model's animated. Characters have one, props don't.
     [0xB8]
     usize listener;
 
-    // What's attached to it, like weapons, as `Attachment*`s, each placed on one of its bones right
-    // after `updateModifiers`
+    // What's attached to it, like weapons, as `Attachment*`s, placed after `updateModifiers`
     [0xE0]
     usize attachments;
 
     [0xE8]
     usize attachment_count;
 
-    // IK and the other bone controllers, then dynamic bones like ears, tails and hair. The models
-    // attached to it, like accessories, are placed after this.
+    // IK, then dynamic bones like hair. What's attached is placed after.
     [Sig("48 8B C4 48 89 58 ?? 48 89 70 ?? 48 89 78 ?? 41 56")]
     void updateModifiers(f32 dt, usize context, ?f32* step);
 }
@@ -35,8 +31,7 @@ struct Attachment {
     [0x10]
     DagNode* bone;
 
-    // Places its model on the bone as the bone is now, then updates the model, modifiers and all.
-    // `context` and `step` are the model update's, or 0.
+    // Places its model on the bone and updates it. `context` and `step` are the model update's, or 0.
     [Sig("40 55 53 56 57 41 56 48 8D AC 24 ?? ?? ?? ?? 48 81 EC ?? ?? ?? ?? 0F 29 B4 24")]
     void place(f32 dt, usize context, usize step);
 }

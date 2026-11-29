@@ -1,22 +1,10 @@
-//! Hands each character's skeleton to posing, once the game's animated it and run its IK, but before
-//! the models attached to it are placed. Characters are the models with a listener, which props
-//! haven't got. They're named from the name table, by the character whose model it is, else after
-//! their model, like `chr0002_c04`.
+//! Hands each character's skeleton to posing once it's animated, before what's attached is placed.
+//! Characters are models with a listener, named from the name table, else after their model. What's
+//! attached, like a weapon, is its own object on its bone.
 //!
-//! What's attached to a character, like a weapon, is a model of its own, which the game places on the
-//! character's bone right after the character's posed. Where a game's schema says how, each is in the
-//! scene too, hanging off that bone, and posed as its own update runs.
-//!
-//! While Wraith's paused the game's update doesn't run, so nothing hands them over. Then the
-//! characters from the last update are posed from here each frame, from their bones as the game
-//! last gave them, before any edits, so edits never build up. After each, what's attached is put on
-//! the posed bones, by the game where it has a function for it, else by moving it as rigidly as it's
-//! attached from where the game last put it, and that's posed in turn. For any game's types, `G`,
-//! and its `speed.Speed`.
-//!
-//! Where the game's update still runs while paused, like Ys X's, its dynamic bones would still swing,
-//! so characters are held on their bones as the pause found them, posing open or not, and what's
-//! attached follows them by hand.
+//! While paused the game doesn't update, so characters are posed from here from their last bones,
+//! and what's attached is placed by the game, or moved rigidly with its bone. Where the update still
+//! runs, like Ys X's, characters are held as the pause found them. For any game's `G`.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -55,11 +43,9 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
         const ModifiersHook = sdk.hooks.FnHook(Modifiers);
         /// The game says what's attached to a model, and where
         const has_attachments = @hasDecl(G, "Attachment") and @hasField(ModelInstance, "attachments");
-        /// The game places what's attached in a function of its own, which can be called while paused.
-        /// Sky's does it inline, so there it's followed by hand.
+        /// The game places what's attached in its own function, else, like Sky, it's followed by hand
         const has_place = has_attachments and @hasDecl(G.Attachment, "place");
-        /// Placing can leave out the attached model's modifiers, like Kai's. Kuro's always runs
-        /// them, so posing it happens from `updateModifiers`, as when the game runs.
+        /// Kai's placing can leave out modifiers; Kuro's runs them, posing it from `updateModifiers`
         const places_without_modifiers = has_place and @typeInfo(G.Attachment.Fns.place).@"fn".param_types.len == 5;
         /// What's attached is moved with its bone by hand while paused, so it's kept as last put
         const by_hand = has_attachments and !has_place;
@@ -79,13 +65,10 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             }
         };
 
-        /// How a model's bones are got: from the game's update, from the last one while paused, just
-        /// placed by the game while paused, or while paused, moved with the bone they're attached to,
-        /// or kept from the pause on, where the game's update still runs.
+        /// Where a model's bones come from: the update, the last one, placed, followed, or kept.
         const From = union(enum) { update, paused: *Seen, placed, follows, kept };
 
-        /// What's attached, as the game last put it, for following its bone by hand while paused:
-        /// its bones before any edits, and where the bone was then.
+        /// What's attached as last put, and where its bone was, for following by hand.
         const Held = struct { base: []Mat4, bone: Mat4 };
 
         const Seen = struct {
@@ -100,8 +83,7 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
 
         service: W.Posing = undefined,
         speed: *const Speed = undefined,
-        /// Each character model the game's updated, by its address. Under `lock`, since models
-        /// update on worker threads at once.
+        /// Character models the game's updated, by address. Under `lock`.
         seen: std.AutoHashMapUnmanaged(usize, Seen) = .empty,
         lock: sdk.sync.RwLock = .{},
         /// Null if it couldn't hook it, and then there are just no names from the table
@@ -115,11 +97,9 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
         /// The game's placing of attachments was found, so it can be done while paused
         can_place: bool = false,
 
-        /// The character whose model this thread is updating. Models update on worker threads, and
-        /// run their modifiers straight after the character's told.
+        /// The character whose model this thread is updating.
         threadlocal var updating: ?*Chara = null;
-        /// While paused, how deep in attachments this thread's placing, for a game whose placing
-        /// runs the attached model's modifiers, which then pose it.
+        /// While paused, how deep in attachments this thread's placing.
         threadlocal var placing: ?usize = null;
 
         pub fn start(self: *Self) !void {
@@ -235,8 +215,7 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             s.base_update = now;
         }
 
-        /// While paused where the game's update still runs: `matrices` as the pause found them, kept
-        /// from its first frame, or from the update before where posing was open.
+        /// While paused with the update running: `matrices` as the pause found them.
         fn keep(self: *Self, model: *ModelInstance, chara: ?*Chara, matrices: []Mat4) void {
             const now = self.speed.updates.load(.acquire);
             self.lock.lock();
@@ -272,8 +251,7 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             }
         }
 
-        /// While paused, in place of the game's update: poses the characters from the last update,
-        /// from their bones as the pause found them. Game thread.
+        /// While paused, poses the last update's characters as the pause found them. Game thread.
         pub fn whilePaused(self: *Self) void {
             if (!self.service.active()) return;
             const last = self.speed.updates.load(.acquire);
@@ -287,9 +265,8 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             }
         }
 
-        /// Hands the model's skeleton to posing and writes back what it gives, as a character, or
-        /// with `on`, as what it's attached to. Its bones are as `from` says. Then while the game's
-        /// update isn't running, places what's attached to it, and poses that too.
+        /// Poses the model, as a character or, with `on`, as what it's attached to, then while paused,
+        /// what's attached to it.
         fn pose(self: *Self, model: *ModelInstance, chara: ?*Chara, from: From, on: ?Attached, depth: usize) void {
             const root = model.root orelse return;
 
@@ -321,8 +298,7 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
                         s.base_update = s.update;
                     }
                 },
-                // What's attached is placed afresh by the game, unless it's followed by hand: kept
-                // as put, or where the game still runs while paused, followed so it doesn't swing
+                // Followed by hand: kept as put, or while paused, followed so it doesn't swing
                 .update => if (on) |att| {
                     if (by_hand) {
                         if (!self.speed.paused()) self.hold(model, matrices, att) else if (!self.follow(model, matrices, att)) return;
@@ -350,8 +326,7 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             if (has_attachments) self.attach(model, id, nodes, bones, from != .update and from != .kept, depth);
         }
 
-        /// Notes what's attached to `model`, now it's posed, and while paused, has the game place each
-        /// on the posed bones and poses it.
+        /// Notes what's attached to `model`, and while paused, places and poses it.
         fn attach(self: *Self, model: *ModelInstance, id: sdk.scene.Id, nodes: []const *DagNode, bones: []const sdk.scene.Bone, paused: bool, depth: usize) void {
             const now = self.speed.updates.load(.acquire);
             for (attachmentsOf(model)) |at| {
@@ -420,8 +395,7 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             got.value_ptr.bone = at;
         }
 
-        /// `matrices` as the attached model was last put, moved rigidly with its bone from where it
-        /// was then to where it's posed now. False if it wasn't kept, or has changed since.
+        /// `matrices` as last put, moved rigidly with its bone. False if it wasn't kept.
         fn follow(self: *Self, model: *ModelInstance, matrices: []Mat4, on: Attached) bool {
             const bone: *DagNode = @ptrFromInt(on.bone_node);
             const now = (worldOf(bone) orelse return false).*;
@@ -436,8 +410,7 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             return true;
         }
 
-        /// Notes what's attached to `model`, `id` in the scene, while it isn't posed, by its bone's node
-        /// alone, which posing names once it's opened.
+        /// Notes what's attached to `model` while it isn't posed, by bone node.
         fn noteAttached(self: *Self, model: *ModelInstance, id: sdk.scene.Id) void {
             const now = self.speed.updates.load(.acquire);
             self.attached_lock.lock();
@@ -502,8 +475,7 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
                     const i = t.nodes.items.len;
                     try t.nodes.append(a, at.node);
                     try t.bones.append(a, .{ .name = nameOf(at.node), .parent = at.parent });
-                    // The root's siblings are other things in the scene. Siblings go on first so the
-                    // children come straight after their parent
+                    // The root's siblings are other things. Siblings first, so children follow their parent
                     if (at.node != root) if (at.node.sibling) |s| try stack.append(a, .{ .node = s, .parent = at.parent });
                     if (at.node.child) |c| try stack.append(a, .{ .node = c, .parent = @intCast(i) });
                 }

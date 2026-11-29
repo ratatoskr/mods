@@ -1,10 +1,8 @@
 namespace Kuro;
 
-// ed9's High Speed Mode. The game's update scales each frame's time by it, so everything in the
-// world goes faster, while play time and the UI keep real time.
+// ed9's High Speed Mode, which the game's update scales the world's time by.
 struct HighSpeed {
-    // How much faster the game runs now: 1 with High Speed Mode off, else its setting for what's
-    // going on, like a battle or the field.
+    // How much faster the game runs now, 1 with High Speed Mode off.
     [Sig("E8 ?? ?? ?? ?? 0F 2F C7 76", Rip)]
     f32 scale();
 }
@@ -14,8 +12,7 @@ struct Application {
     [0x1B0]
     HighSpeed* high_speed;
 
-    // The update while playing, rather than at the title or loading. Scales `dt` by High Speed
-    // Mode, then updates the world, camera and UI with it.
+    // The update while playing. Scales `dt` by High Speed Mode, then updates the world, camera and UI.
     [Sig("40 57 48 81 EC ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 ?? 48 89 6C 24")]
     void updateInGame(f32 dt);
 }

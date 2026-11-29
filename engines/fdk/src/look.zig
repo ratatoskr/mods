@@ -1,6 +1,5 @@
-//! Look: the game's own screen effects, held where the scene window sets them: depth of
-//! field, black and white and negative. The game's own come back when they're off. For any
-//! game's types, `G`, with a `Graphics` of its own layout.
+//! Look: the game's depth of field, black and white and negative, held where the scene window sets
+//! them, the game's own back when off. For any game's `G`.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -25,8 +24,7 @@ pub fn Look(comptime G: type) type {
         const Ease = G.Ease;
         const DepthOfField = G.DepthOfField;
 
-        /// Some games ease their depth of field's values, like Horizon, and others just set them,
-        /// like Daybreak. Some ease to their focus point.
+        /// Horizon eases its depth of field's values, Daybreak just sets them
         const Value = @FieldType(DepthOfField, "blur");
         const eases_focus = @hasField(DepthOfField, "focus_from");
         /// By label and field. Not every game has each, like Sky's black and white.

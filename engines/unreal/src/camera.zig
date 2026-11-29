@@ -446,8 +446,7 @@ pub const Camera = struct {
         }
     }
 
-    /// Puts every camera in Wraith's scene, named, with where it is, and takes the gone ones out. The
-    /// one shown is put there once it's applied, by `publish`, and the game's own only then.
+    /// Puts every camera in Wraith's scene and takes the gone ones out. The one shown goes by `publish`.
     fn tell(self: *Camera) !void {
         self.next.clearRetainingCapacity();
         try self.listing(&self.next);
@@ -507,6 +506,7 @@ pub const Camera = struct {
             publish(self.loop, view.id, pose);
         }
         if (self.late) |l| l.func(l.context);
+        self.loop.frameDone();
     }
 
     /// The camera to show, and where it is, or null for the game's own.
@@ -574,6 +574,14 @@ fn steerWith(tools: anytype, io: Io, off: Offsets, params: usize, view: View) ?P
     return ours;
 }
 
+/// Where `point` is on a `width` by `height` screen through the view Wraith gets for `pose`.
+fn screenOf(pose: Pose, aspect: f32, point: Vec3, width: f32, height: f32) ?[2]f32 {
+    const v = viewOf(pose, aspect);
+    const clip = v.view.mul(v.projection).transformVec4(point.withW(1));
+    if (clip.w < 0.01) return null;
+    return .{ (clip.x / clip.w * 0.5 + 0.5) * width, (0.5 - clip.y / clip.w * 0.5) * height };
+}
+
 /// The view as Wraith wants it, D3D's way round, for drawing over the world.
 fn publish(loop: *const Loop, entity: u64, pose: Pose) void {
     const v = viewOf(pose, loop.aspectRatio());
@@ -589,7 +597,8 @@ fn viewOf(pose: Pose, aspect: f32) struct { view: Mat4, projection: Mat4 } {
     const h = std.math.degreesToRadians(std.math.clamp(pose.fov, 1, 170));
     const v = 2 * std.math.atan(@tan(h / 2) / aspect);
     return .{
-        .view = .lookAt(pose.position, pose.position.add(forward), up, .left),
+        // Not from a point ahead, which rounds far from the origin
+        .view = .lookTo(pose.position, forward, up, .left),
         .projection = .perspective(v, aspect, near, far, .left),
     };
 }
@@ -810,4 +819,27 @@ test "the game's camera comes first, then the level's, then added ones, with nam
     try testing.expectEqual(game_id, cam.resolve(0x9999));
     try testing.expectEqual(game_id, cam.resolve(0));
     try testing.expectEqual(0x5000, cam.resolve(0x5000));
+}
+
+test "a point ahead lands where Unreal puts it on screen" {
+    const pose: Pose = .{ .position = .{}, .rotation = .identity, .fov = 70 };
+    const at = screenOf(pose, 3840.0 / 2160.0, .{ .x = 1000, .y = 300, .z = 150 }, 3840, 2160).?;
+    try testing.expectApproxEqAbs(@as(f32, 2742.6), at[0], 0.5);
+    try testing.expectApproxEqAbs(@as(f32, 668.7), at[1], 0.5);
+}
+
+test "a point ahead lands where Unreal puts it far from the world's origin, through Wraith's view" {
+    const rot = quatOf(.{ -33.0, -106.7, 0 });
+    const pos: Vec3 = .{ .x = -115780, .y = -268945, .z = 4540 };
+    const pose: Pose = .{ .position = pos, .rotation = rot, .fov = 70 };
+    const point = pos.add(rot.rotate(.{ .x = 1000, .y = 300, .z = 150 }));
+    const at = screenOf(pose, 3840.0 / 2160.0, point, 3840, 2160).?;
+    try testing.expectApproxEqAbs(@as(f32, 2742.6), at[0], 0.5);
+    try testing.expectApproxEqAbs(@as(f32, 668.7), at[1], 0.5);
+    // Through Wraith's two inverses
+    const v = viewOf(pose, 3840.0 / 2160.0);
+    const drawn = v.view.inverse().?.inverse().?;
+    const clip = drawn.mul(v.projection).transformVec4(point.withW(1));
+    try testing.expectApproxEqAbs(@as(f32, 2742.6), (clip.x / clip.w * 0.5 + 0.5) * 3840, 0.5);
+    try testing.expectApproxEqAbs(@as(f32, 668.7), (0.5 - clip.y / clip.w * 0.5) * 2160, 0.5);
 }

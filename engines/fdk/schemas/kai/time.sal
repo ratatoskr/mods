@@ -1,10 +1,8 @@
 namespace Kai;
 
-// ed9's High Speed Mode. The game's update scales each frame's time by it, so everything in the
-// world goes faster, while play time and the UI keep real time.
+// ed9's High Speed Mode, which the game's update scales the world's time by.
 struct HighSpeed {
-    // How much faster the game runs now: 1 with High Speed Mode off, else its setting for what's
-    // going on, like a battle or the field.
+    // How much faster the game runs now, 1 with High Speed Mode off.
     [Sig("48 83 EC ?? 48 63 41 ?? 48 8D 14 40")]
     f32 scale();
 }
@@ -18,8 +16,7 @@ struct Application {
     [Sig("E8 ?? ?? ?? ?? 84 DB 4C 8D B6", Rip)]
     f32 unscaled(f32 t);
 
-    // The update while playing, rather than at the title or loading. Scales `dt` by High Speed
-    // Mode, then updates the world, camera and UI with it.
+    // The update while playing. Scales `dt` by High Speed Mode, then updates the world, camera and UI.
     [Sig("48 8B C4 48 89 58 ?? 57 48 81 EC ?? ?? ?? ?? 0F 29 70 ?? 0F 29 78 ?? 44 0F 29 48")]
     void updateInGame(f32 dt);
 }
