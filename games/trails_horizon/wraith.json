@@ -18,6 +18,9 @@
   "arches": [
     "x64"
   ],
+  "provides": [
+    "tweaks"
+  ],
   "game": {
     "exes": [
       "kai.exe"

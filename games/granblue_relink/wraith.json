@@ -10,6 +10,11 @@
   "author": "Asgard",
   "descriptionFile": "README.md",
   "wraith": "0.0.28",
+  "provides": [
+    "camera",
+    "posing",
+    "speed"
+  ],
   "game": {
     "ids": [
       "steam-881020"

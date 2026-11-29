@@ -9,6 +9,11 @@
   "summary": "The free camera, posing and game speed in Unity games, with plugins' ticks on Unity's main thread.",
   "author": "Asgard",
   "descriptionFile": "README.md",
+  "provides": [
+    "camera",
+    "posing",
+    "speed"
+  ],
   "gameEngine": {
     "id": "unity"
   }

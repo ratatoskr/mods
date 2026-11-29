@@ -40,7 +40,6 @@ const max_attached_depth = 3;
 /// Ticks a placed one goes unposed before it gets the game's place back.
 const placed_stale = 2;
 
-
 pub const Offsets = struct {
     bone_name: Unreal.Call,
     parent_bone: Unreal.Call,

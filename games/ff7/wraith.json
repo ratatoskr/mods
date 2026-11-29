@@ -18,6 +18,9 @@
   "arches": [
     "x64"
   ],
+  "provides": [
+    "speed"
+  ],
   "game": {
     "exes": [
       "ff7remake_.exe",
