@@ -2,7 +2,7 @@
   "$schema": "https://hub.wraith.io/schema/v1/wraith.json",
   "id": "ff7",
   "kind": "plugin",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "apiVersion": 3,
   "provider": "native",
   "title": "FF7 Remake and Rebirth",
@@ -25,7 +25,9 @@
     ],
     "ids": [
       "steam-1462040",
-      "steam-2909400"
+      "epic-b25ba0f04dc9434f8a04a062719e7aa7",
+      "steam-2909400",
+      "epic-33e6ac38b5a14098b079fd62d71aabc6"
     ]
   }
 }
