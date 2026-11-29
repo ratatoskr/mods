@@ -4,9 +4,9 @@
 //! camera as it is and room for a new one. So ours sees the game's camera and, while the free
 //! camera has it, gives back its own instead.
 //!
-//! Photo mode lists the cameras: the game's own, every camera actor in the level, and any the player
-//! added. With Follow selection on, ours shows the view from the one picked instead, so the game's
-//! view target's never touched. Added ones are views of our own, not actors, so nothing's left in
+//! The cameras are in Wraith's scene: the game's own, every camera actor in the level, and any the
+//! player added. Showing another, ours shows the view from it instead, so the game's view target's
+//! never touched. Added ones are views of our own, not actors, so nothing's left in
 //! the world when the plugin goes.
 
 const std = @import("std");
@@ -123,19 +123,22 @@ const Name = struct {
     }
 };
 
-/// What the player asked for from Photo mode, on the render thread, for the game thread.
+/// What the player asked for from the scene window, on the render thread, for the game thread.
 const Asks = struct {
     lock: sdk.sync.RwLock = .{},
     add: bool = false,
     rename: u64 = 0,
     name: Name = .{},
+    /// The camera to show, 0 for the game's own, or null if they've not said since
+    show: ?u64 = null,
 
     fn take(self: *Asks) Asks {
         self.lock.lock();
         defer self.lock.unlock();
-        const out: Asks = .{ .add = self.add, .rename = self.rename, .name = self.name };
+        const out: Asks = .{ .add = self.add, .rename = self.rename, .name = self.name, .show = self.show };
         self.add = false;
         self.rename = 0;
+        self.show = null;
         return out;
     }
 };
@@ -156,14 +159,10 @@ const Listed = struct {
     id: u64,
     current: bool,
     name: Name,
-    detail: []const u8,
 
-    fn same(a: []const Listed, b: []const Listed) bool {
-        if (a.len != b.len) return false;
-        for (a, b) |x, y| {
-            if (x.id != y.id or x.current != y.current or !std.mem.eql(u8, x.name.get(), y.name.get())) return false;
-        }
-        return true;
+    fn has(all: []const Listed, id: u64) bool {
+        for (all) |l| if (l.id == id) return true;
+        return false;
     }
 };
 
@@ -176,8 +175,8 @@ pub const Camera = struct {
     off: Offsets = undefined,
     /// Wraith's free camera. Null only if Wraith's too old to have one.
     tools: ?W.FreeCamera = null,
-    /// Every camera, in Photo mode. Null if Wraith's too old for that.
-    list: ?W.ItemList = null,
+    /// Every camera's in Wraith's scene. Off if Wraith's too old for that.
+    in_scene: bool = false,
     asks: Asks = .{},
     /// Whether it holds the lease on the camera, from Wraith on any thread.
     held: sdk.atomic.Value(bool) = .init(false),
@@ -204,9 +203,11 @@ pub const Camera = struct {
     scan_at: usize = 0,
     added: std.ArrayList(Added) = .empty,
     renamed: std.ArrayList(Renamed) = .empty,
-    /// What Wraith was last told.
+    /// What's in Wraith's scene, so the ones gone come out, and the next lot, kept to save allocating.
     listed: std.ArrayList(Listed) = .empty,
-    told: bool = false,
+    next: std.ArrayList(Listed) = .empty,
+    /// The one the player wants shown, or 0 for the game's own.
+    wanted: u64 = 0,
     next_id: u64 = first_added,
 
     pub fn find(ue: *const Unreal, missing: *[]const u8) !Offsets {
@@ -237,7 +238,7 @@ pub const Camera = struct {
         const remove = ue.functionNamed(manager, "RemoveCameraModifier");
         var views_missing: []const u8 = "";
         const views = Views.find(ue, &views_missing) catch blk: {
-            log.debug("Photo mode can't see through the level's cameras, since this Unreal's missing {s}", .{views_missing});
+            log.debug("Photo Mode can't see through the level's cameras, since this Unreal's missing {s}", .{views_missing});
             break :blk null;
         };
         return .{
@@ -267,11 +268,8 @@ pub const Camera = struct {
         self.off = off;
         const root = sdk.wraith.root() orelse return;
         self.tools = root.camera();
-        const t = self.tools.?;
-        t.setWorld(.{ .up = .pos_z, .look = .pos_x, .left_handed = true, .metre = metre });
-        const list = t.cameras(W.ItemList.Add.init(self, onAdd), W.ItemList.Rename.init(self, onRename));
-        // Wraith's too old for it
-        if (list.table != null) self.list = list;
+        sdk.scene.handle(.camera, sdk.scene.Add.init(self, onAdd), sdk.scene.Rename.init(self, onRename), sdk.scene.Show.init(self, onShow));
+        self.in_scene = true;
     }
 
     pub fn deinit(self: *Camera) void {
@@ -280,9 +278,10 @@ pub const Camera = struct {
         self.added.deinit(gpa);
         self.renamed.deinit(gpa);
         self.listed.deinit(gpa);
+        self.next.deinit(gpa);
     }
 
-    // From Photo mode's buttons, on the render thread
+    // From the scene window's buttons, on the render thread
 
     fn onAdd(self: *Camera) void {
         self.asks.lock.lock();
@@ -290,33 +289,41 @@ pub const Camera = struct {
         self.asks.add = true;
     }
 
-    fn onRename(self: *Camera, id: u64, name: []const u8) void {
+    fn onRename(self: *Camera, id: sdk.scene.Id, name: []const u8) void {
         self.asks.lock.lock();
         defer self.asks.lock.unlock();
-        self.asks.rename = id;
+        self.asks.rename = id.key;
         self.asks.name = .init(name);
     }
 
+    fn onShow(self: *Camera, id: sdk.scene.Id) void {
+        self.asks.lock.lock();
+        defer self.asks.lock.unlock();
+        self.asks.show = id.key;
+    }
+
     /// Game thread, once a tick. Each new camera manager, like after a level load, gets ours, and the
-    /// cameras are kept up to date for Photo mode.
+    /// cameras are kept up to date for the scene window.
     pub fn tick(self: *Camera) void {
         if (!self.held.load(.acquire)) {
             // Ours comes out, and goes back in once it's held again
             if (self.let_go.swap(false, .acq_rel)) {
                 self.leave();
                 self.manager = 0;
+                self.wanted = 0;
             }
             return;
         }
         self.addModifier();
-        const list = self.list orelse return;
+        if (!self.in_scene) return;
         self.scanSome();
         self.dropGone();
         const asks = self.asks.take();
-        if (asks.add) self.addCamera(list);
+        if (asks.add) self.addCamera();
         if (asks.rename != 0) self.rename(asks.rename, asks.name.get());
-        self.active = self.resolve(if (self.tools) |t| t.wantedCamera() else 0);
-        self.tell(list) catch {};
+        if (asks.show) |id| self.wanted = id;
+        self.active = self.resolve(self.wanted);
+        self.tell() catch {};
     }
 
     fn addModifier(self: *Camera) void {
@@ -382,8 +389,7 @@ pub const Camera = struct {
         return ue.objects.isAt(actor, slot) and ue.isLive(actor, views.actor);
     }
 
-    /// What Wraith says to show, from Follow selection: `want` if it's still around, or else the
-    /// game's own.
+    /// What the player wants shown: `want` if it's still around, or else the game's own.
     fn resolve(self: *const Camera, want: u64) u64 {
         if (want == 0 or want == game_id) return game_id;
         if (self.addedIndex(want) != null) return want;
@@ -402,15 +408,13 @@ pub const Camera = struct {
     }
 
     /// A new camera where the view is, shown once the player picks it.
-    fn addCamera(self: *Camera, list: W.ItemList) void {
+    fn addCamera(self: *Camera) void {
         const pose = self.shown orelse return;
         const id = self.next_id;
         var buf: [32]u8 = undefined;
         const name = std.fmt.bufPrint(&buf, "Wraith camera {d}", .{id - first_added + 1}) catch "Wraith camera";
         self.added.append(gpa, .{ .id = id, .pose = pose, .name = .init(name) }) catch return;
         self.next_id += 1;
-        self.tell(list) catch {};
-        list.select(id);
     }
 
     /// Added ones take it, and the rest keep it here, since Unreal's names can't change.
@@ -433,30 +437,39 @@ pub const Camera = struct {
 
     /// The game's own, then the level's, then the added ones.
     fn listing(self: *const Camera, out: *std.ArrayList(Listed)) !void {
-        try out.append(gpa, .{ .id = game_id, .current = self.active == game_id, .name = self.nameFor(game_id, .init("Game camera")), .detail = "What the game shows" });
+        try out.append(gpa, .{ .id = game_id, .current = self.active == game_id, .name = self.nameFor(game_id, .init("Game camera")) });
         for (self.level.items) |l| {
-            try out.append(gpa, .{ .id = l.actor, .current = self.active == l.actor, .name = self.nameFor(l.actor, l.name), .detail = "In the level" });
+            try out.append(gpa, .{ .id = l.actor, .current = self.active == l.actor, .name = self.nameFor(l.actor, l.name) });
         }
         for (self.added.items) |a| {
-            try out.append(gpa, .{ .id = a.id, .current = self.active == a.id, .name = a.name, .detail = "Added in Photo mode" });
+            try out.append(gpa, .{ .id = a.id, .current = self.active == a.id, .name = a.name });
         }
     }
 
-    /// Tells Wraith the cameras, if they've changed since it was last told.
-    fn tell(self: *Camera, list: W.ItemList) !void {
-        var next: std.ArrayList(Listed) = .empty;
-        errdefer next.deinit(gpa);
-        try self.listing(&next);
-        if (self.told and Listed.same(next.items, self.listed.items)) return next.deinit(gpa);
-        self.listed.deinit(gpa);
-        self.listed = next;
-        self.told = true;
-        var items: std.ArrayList(W.ItemList.Item) = .empty;
-        defer items.deinit(gpa);
-        for (self.listed.items) |*l| {
-            try items.append(gpa, .{ .id = l.id, .name = l.name.get(), .detail = l.detail, .current = l.current });
+    /// Puts every camera in Wraith's scene, named, with where it is, and takes the gone ones out. The
+    /// one shown is put there once it's applied, by `publish`, and the game's own only then.
+    fn tell(self: *Camera) !void {
+        self.next.clearRetainingCapacity();
+        try self.listing(&self.next);
+        const io = Io.init(self.world.ue.layout.doubles);
+        for (self.next.items) |l| {
+            sdk.scene.set(sdk.scene.camera(l.id), .{ .name = l.name.get() });
+            if (l.id == self.active) continue;
+            if (self.poseFor(io, l.id)) |pose| publish(self.loop, l.id, pose);
         }
-        list.set(items.items);
+        for (self.listed.items) |old| {
+            if (!Listed.has(self.next.items, old.id)) sdk.scene.remove(sdk.scene.camera(old.id));
+        }
+        std.mem.swap(std.ArrayList(Listed), &self.listed, &self.next);
+    }
+
+    /// Where an added camera or a camera actor is. Game thread only.
+    fn poseFor(self: *Camera, io: Io, id: u64) ?Pose {
+        if (self.addedIndex(id)) |i| return self.added.items[i].pose;
+        const i = self.levelIndex(id) orelse return null;
+        const l = self.level.items[i];
+        if (!self.alive(l.actor, l.slot)) return null;
+        return self.poseOf(io, l.actor);
     }
 
     /// From Wraith on any thread, as the lease on the camera comes or goes. Losing it puts the game's
@@ -491,7 +504,7 @@ pub const Camera = struct {
             self.shown = pose;
             // An added one stays where the free camera left it
             if (self.addedIndex(view.id)) |i| self.added.items[i].pose = pose;
-            publish(self.loop, pose);
+            publish(self.loop, view.id, pose);
         }
         if (self.late) |l| l.func(l.context);
     }
@@ -527,7 +540,7 @@ pub const Camera = struct {
     }
 
     const NoTools = struct {
-        fn camera(_: NoTools, _: u64, _: *W.FreeCamera.State) void {}
+        fn steer(_: NoTools, _: u64, _: *W.FreeCamera.State) void {}
     };
 };
 
@@ -549,7 +562,8 @@ fn steerWith(tools: anytype, io: Io, off: Offsets, params: usize, view: View) ?P
         .fov = std.math.degreesToRadians(from.fov),
     };
     const before = state;
-    tools.camera(view.id, &state);
+    sdk.scene.setSpace(view.id, space);
+    tools.steer(view.id, &state);
     if (std.meta.eql(state, before)) {
         if (view.pose == null) return game;
         io.writePose(params + off.out_location, params + off.out_rotation, params + off.out_fov, from);
@@ -561,10 +575,13 @@ fn steerWith(tools: anytype, io: Io, off: Offsets, params: usize, view: View) ?P
 }
 
 /// The view as Wraith wants it, D3D's way round, for drawing over the world.
-fn publish(loop: *const Loop, pose: Pose) void {
+fn publish(loop: *const Loop, entity: u64, pose: Pose) void {
     const v = viewOf(pose, loop.aspectRatio());
-    sdk.display.setView(v.view, v.projection);
+    sdk.scene.setCamera(entity, v.view, v.projection, .{ .fov = std.math.degreesToRadians(pose.fov) });
 }
+
+/// Unreal's world: Z up, left-handed, looking down +X, in centimetres.
+const space: sdk.scene.Space = .{ .up = .pos_z, .look = .pos_x, .left_handed = true, .metre = metre };
 
 fn viewOf(pose: Pose, aspect: f32) struct { view: Mat4, projection: Mat4 } {
     const forward = pose.rotation.rotate(.{ .x = 1 });
@@ -719,7 +736,7 @@ const FakeTools = struct {
     on: bool = false,
     seen: Vec3 = .{},
 
-    pub fn camera(self: *FakeTools, _: u64, state: *W.FreeCamera.State) void {
+    pub fn steer(self: *FakeTools, _: u64, state: *W.FreeCamera.State) void {
         self.seen = state.position;
         if (!self.on) return;
         state.position = .{ .x = 9 };

@@ -77,7 +77,7 @@ struct UnrealProperty {
     // Pitch, yaw and roll in degrees
     Vec3!UnrealError rotation(usize actor);
     void!UnrealError setRotation(usize actor, Vec3 rotation);
-    // Photo mode's Look takes `setting` from `field`, one of `PostProcessSettings`', for games that
+    // Look takes `setting` from `field`, one of `PostProcessSettings`', for games that
     // render from their own, like `exposure` from `CameraExposureBias`. An empty `field` hides it,
     // for ones the game ignores. Settings: exposure, temperature, tint, saturation, contrast, gamma,
     // gain, vignette, bloom, grain, chromatic_aberration, motion_blur, focus_distance, aperture and

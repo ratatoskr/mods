@@ -1,7 +1,7 @@
 //! Hands the camera that's on screen to Wraith's free camera just before Unity renders it, once the
-//! game's own camera code has had its say, Cinemachine included. Every camera's listed in Photo
-//! mode, with the one on screen marked, where the player can switch to another, add one where the
-//! view is, or rename one. `Render` calls it on the main thread.
+//! game's own camera code has had its say, Cinemachine included. Every camera's in Wraith's scene,
+//! where the player can switch to another, add one where the view is, or rename one. `Render` calls
+//! it on the main thread.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -94,19 +94,22 @@ const Pose = struct {
     fov: f32,
 };
 
-/// What the player asked for from Photo mode, on the render thread, for the main thread.
+/// What the player asked for from the scene window, on the render thread, for the main thread.
 const Asks = struct {
     lock: sdk.sync.RwLock = .{},
     add: bool = false,
     rename: u64 = 0,
     name: scene_.Name = .{},
+    /// The camera to put on screen, 0 for the game's own, or null if they've not said since
+    show: ?u64 = null,
 
     fn take(self: *Asks) Asks {
         self.lock.lock();
         defer self.lock.unlock();
-        const out: Asks = .{ .add = self.add, .rename = self.rename, .name = self.name };
+        const out: Asks = .{ .add = self.add, .rename = self.rename, .name = self.name, .show = self.show };
         self.add = false;
         self.rename = 0;
+        self.show = null;
         return out;
     }
 };
@@ -115,8 +118,8 @@ pub const Camera = struct {
     engine: *const Engine = undefined,
     /// Wraith's free camera. Null only if Wraith's too old to have one.
     tools: ?W.FreeCamera = null,
-    /// Every camera, in Photo mode. Null if Wraith's too old for that.
-    list: ?W.ItemList = null,
+    /// Every camera's in Wraith's scene. Off if Wraith's too old for that.
+    listing: bool = false,
     managed: ?W.Managed = null,
     /// For finding the one on screen and switching. Null if this Unity's missing them.
     view: ?ViewCalls = null,
@@ -136,8 +139,10 @@ pub const Camera = struct {
     active: ?*Object = null,
     /// Every camera, as of Unity's last answer, which holds them till its next, and the added ones.
     found: std.ArrayList(scene_.Found) = .empty,
-    /// What Wraith was last told: native objects, the one on screen, and names.
-    listed: std.ArrayList(Listed) = .empty,
+    /// What's in Wraith's scene, by native object, so the ones gone come out.
+    listed: std.ArrayList(usize) = .empty,
+    /// The one the player wants on screen, or 0 for the game's own.
+    wanted: u64 = 0,
     shown: ?Shown = null,
     added: std.ArrayList(Added) = .empty,
     /// The thread Unity calls from, so winding down knows it's there.
@@ -149,16 +154,12 @@ pub const Camera = struct {
     /// Lost it since, so the game's cameras go back on the next frame, from its own thread.
     let_go: sdk.atomic.Value(bool) = .init(false),
 
-    const Listed = struct { native: usize, active: bool, name: scene_.Name };
-
     /// Blocks while the game's runtime looks, so not on the render thread.
     pub fn start(self: *Camera, engine: *const Engine, managed: ?W.Managed) void {
         self.engine = engine;
         self.managed = managed;
         const root = sdk.wraith.root() orelse return;
         self.tools = root.camera();
-        const t = self.tools.?;
-        t.setWorld(.{ .up = .pos_y, .look = .pos_z, .left_handed = true, .metre = 1 });
         const m = managed orelse return;
         var missing: []const u8 = "";
         self.view = engine_.findCalls(ViewCalls, ViewCalls.names, m, &missing) catch blk: {
@@ -171,9 +172,8 @@ pub const Camera = struct {
         };
         self.camera_type = m.typeObject("UnityEngine.Camera") catch 0;
         const can_add = self.make != null and self.camera_type != 0;
-        const list = t.cameras(if (can_add) W.ItemList.Add.init(self, onAdd) else null, W.ItemList.Rename.init(self, onRename));
-        // Wraith's too old for it
-        if (list.table != null) self.list = list;
+        sdk.scene.handle(.camera, if (can_add) sdk.scene.Add.init(self, onAdd) else null, sdk.scene.Rename.init(self, onRename), sdk.scene.Show.init(self, onShow));
+        self.listing = true;
     }
 
     pub fn deinit(self: *Camera) void {
@@ -188,7 +188,7 @@ pub const Camera = struct {
         self.added.deinit(gpa);
     }
 
-    // From Photo mode's buttons, on the render thread
+    // From the scene window's buttons, on the render thread
 
     fn onAdd(self: *Camera) void {
         self.asks.lock.lock();
@@ -196,11 +196,17 @@ pub const Camera = struct {
         self.asks.add = true;
     }
 
-    fn onRename(self: *Camera, id: u64, name: []const u8) void {
+    fn onRename(self: *Camera, id: sdk.scene.Id, name: []const u8) void {
         self.asks.lock.lock();
         defer self.asks.lock.unlock();
-        self.asks.rename = id;
+        self.asks.rename = id.key;
         self.asks.name = .init(name);
+    }
+
+    fn onShow(self: *Camera, id: sdk.scene.Id) void {
+        self.asks.lock.lock();
+        defer self.asks.lock.unlock();
+        self.asks.show = id.key;
     }
 
     /// The camera to steer this frame: the one on screen, or else the main camera.
@@ -209,20 +215,19 @@ pub const Camera = struct {
     }
 
     /// Main thread, once a frame before any camera renders. Does what the player asked, puts the
-    /// camera they want on screen, finds the one that is, and lists them for Wraith when they've
-    /// changed.
+    /// camera they want on screen, finds the one that is, and puts them in Wraith's scene.
     pub fn pick(self: *Camera, scene: ?*Scene) void {
         self.main_thread = std.Thread.getCurrentId();
-        if (self.done) return;
-        const list = self.list orelse return;
+        if (self.done or !self.listing) return;
         const s = scene orelse return;
         self.find(s);
         const asks = self.asks.take();
-        if (asks.add) self.add(s, list);
+        if (asks.add) self.add(s);
         if (asks.rename != 0) self.rename(s, asks.rename, asks.name.get());
-        self.follow(if (self.tools) |t| t.wantedCamera() else 0);
+        if (asks.show) |id| self.wanted = id;
+        self.follow(self.wanted);
         self.active = self.onScreen();
-        if (self.changed(s)) self.tell(s, list) catch {};
+        self.tell() catch {};
     }
 
     /// Every camera Unity has, and the added ones, which it may not list while they're off.
@@ -284,7 +289,7 @@ pub const Camera = struct {
         return calls.get_mask(camera) & ~ui_layer != 0;
     }
 
-    /// What Wraith says to put on screen, from Follow selection: `native`, or the game's own for 0.
+    /// What the player wants on screen: `native`, or the game's own for 0.
     fn follow(self: *Camera, native: u64) void {
         if (native != 0) return self.switchTo(native);
         const calls = self.view orelse return;
@@ -344,7 +349,7 @@ pub const Camera = struct {
     }
 
     /// A new camera where the view is, like the one on screen, off till the player switches to it.
-    fn add(self: *Camera, s: *Scene, list: W.ItemList) void {
+    fn add(self: *Camera, s: *Scene) void {
         const make = self.make orelse return;
         const view = self.view orelse return;
         const m = self.managed orelse return;
@@ -382,8 +387,6 @@ pub const Camera = struct {
             return;
         };
         self.found.append(gpa, .{ .object = camera, .native = added.native, .transform = transform, .transform_native = added.transform_native, .name = added.name, .position = .{} }) catch {};
-        self.tell(s, list) catch {};
-        list.select(added.native);
     }
 
     fn rename(self: *Camera, s: *Scene, native: u64, name: []const u8) void {
@@ -402,34 +405,24 @@ pub const Camera = struct {
         };
     }
 
-    /// Whether `found` isn't what Wraith was last told.
-    fn changed(self: *const Camera, s: *Scene) bool {
-        if (self.found.items.len != self.listed.items.len) return true;
-        const active_native = if (self.active) |a| s.nativeOf(a) else 0;
-        for (self.found.items, self.listed.items) |f, l| {
-            if (f.native != l.native or (f.native == active_native) != l.active) return true;
-            if (!std.mem.eql(u8, f.name.get(), l.name.get())) return true;
+    /// Puts every camera in Wraith's scene, named, with where it is, and takes the gone ones out. The
+    /// one being steered is put there once it's applied, by `publishView`.
+    fn tell(self: *Camera) !void {
+        const steering = self.target();
+        for (self.found.items) |*f| {
+            sdk.scene.set(sdk.scene.camera(f.native), .{ .name = f.name.get() });
+            if (f.object != steering) publishView(self.engine, f.native, f.object);
         }
-        return false;
+        for (self.listed.items) |native| {
+            if (!self.isListed(native)) sdk.scene.remove(sdk.scene.camera(native));
+        }
+        self.listed.clearRetainingCapacity();
+        for (self.found.items) |f| try self.listed.append(gpa, f.native);
     }
 
-    /// The one on screen first, then the rest as Unity has them.
-    fn tell(self: *Camera, s: *Scene, list: W.ItemList) !void {
-        const active_native = if (self.active) |a| s.nativeOf(a) else 0;
-        const main_native = if (self.engine.main_camera()) |c| s.nativeOf(c) else 0;
-        for (self.found.items, 0..) |f, i| if (f.native == active_native) {
-            std.mem.swap(scene_.Found, &self.found.items[0], &self.found.items[i]);
-            break;
-        };
-        self.listed.clearRetainingCapacity();
-        var items: std.ArrayList(W.ItemList.Item) = .empty;
-        defer items.deinit(gpa);
-        for (self.found.items) |*f| {
-            try self.listed.append(gpa, .{ .native = f.native, .active = f.native == active_native, .name = f.name });
-            const detail = if (self.isAdded(f.native)) "Added in Photo mode" else if (f.native == main_native) "The main camera" else "";
-            try items.append(gpa, .{ .id = f.native, .name = f.name.get(), .detail = detail, .current = f.native == active_native });
-        }
-        list.set(items.items);
+    fn isListed(self: *const Camera, native: usize) bool {
+        for (self.found.items) |f| if (f.native == native) return true;
+        return false;
     }
 
     fn isAdded(self: *const Camera, native: usize) bool {
@@ -469,6 +462,7 @@ pub const Camera = struct {
         if (self.managed) |m| for (self.added.items) |a| m.release(a.hold);
         self.added.clearRetainingCapacity();
         self.active = null;
+        self.wanted = 0;
     }
 
     /// Main thread, as a camera's about to render.
@@ -507,7 +501,9 @@ pub const Camera = struct {
             .fov = std.math.degreesToRadians(self.game.fov),
         };
         const before = state;
-        tools.camera(self.idOf(camera), &state);
+        const id = self.idOf(camera);
+        sdk.scene.setSpace(id, space);
+        tools.steer(id, &state);
         if (std.meta.eql(state, before)) {
             // The free camera let go. Put the game's back, for games that don't set it every frame
             if (self.wrote != null) write(e, camera, transform, self.game);
@@ -530,9 +526,9 @@ pub const Camera = struct {
         self.steered = camera;
     }
 
-    /// Its id in Wraith's list, its native object, so a cut to another tells the free camera to
+    /// Its entity in Wraith's scene, its native object, so a cut to another tells the free camera to
     /// carry on from there.
-    fn idOf(self: *const Camera, camera: *Object) u64 {
+    pub fn idOf(self: *const Camera, camera: *Object) u64 {
         for (self.found.items) |f| if (f.object == camera) return f.native;
         // Not listed, like without a list, which needs one that stays the same
         return @intFromPtr(camera);
@@ -566,14 +562,17 @@ fn write(e: *const Engine, camera: *Object, transform: *Object, pose: Pose) void
 
 /// Main thread, once the free camera has had its say, so plugins drawing over the world, like posing
 /// and the Scene panel's gizmo, see it the way it's drawn.
-pub fn publishView(e: *const Engine, camera: *Object) void {
+pub fn publishView(e: *const Engine, entity: u64, camera: *Object) void {
     var view: Mat4 = .identity;
     var projection: Mat4 = .identity;
     e.world_to_camera(camera, &view);
     e.projection(camera, &projection);
     const d3d = toD3d(view, projection);
-    sdk.display.setView(d3d.view, d3d.projection);
+    sdk.scene.setCamera(entity, d3d.view, d3d.projection, .{ .fov = std.math.degreesToRadians(e.get_fov(camera)) });
 }
+
+/// Unity's world: Y up, left-handed, looking down +Z.
+const space: sdk.scene.Space = .{ .up = .pos_y, .look = .pos_z, .left_handed = true, .metre = 1 };
 
 /// Unity's view is mirrored, from its left-handed world to an OpenGL camera that looks down -z with
 /// depth from -1 to 1. The gizmo works out which half of its rings faces the camera from the view
@@ -654,7 +653,7 @@ const FakeTools = struct {
     /// What the game had, as it came in
     seen: Vec3 = .{},
 
-    pub fn camera(self: *FakeTools, _: u64, state: *W.FreeCamera.State) void {
+    pub fn steer(self: *FakeTools, _: u64, state: *W.FreeCamera.State) void {
         self.seen = state.position;
         if (!self.on) return;
         state.position = self.position;

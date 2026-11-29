@@ -1,0 +1,18 @@
+{
+  "$schema": "https://hub.wraith.io/schema/v1/wraith.json",
+  "id": "fdk",
+  "kind": "plugin",
+  "version": "0.0.0",
+  "apiVersion": 3,
+  "provider": "native",
+  "title": "Falcom FDK Support",
+  "summary": "Support for games on Falcom's FDK engine: Trails through Daybreak, Trails beyond the Horizon, the Trails in the Sky remakes and Ys X.",
+  "author": "Asgard",
+  "descriptionFile": "README.md",
+  "arches": [
+    "x64"
+  ],
+  "gameEngine": {
+    "id": "fdk"
+  }
+}

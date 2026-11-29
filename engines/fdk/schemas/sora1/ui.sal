@@ -1,0 +1,9 @@
+namespace Sora1;
+
+// fdk::ui::Manager, the engine's side of the HUD and menus: their layouts, drawn a render layer at a time.
+struct UiLayers {
+    // Draws its items on render layer `layer` into the command list `commands`. Each frame's 2D pass
+    // asks for the HUD's and menus' layers in turn; others draw into textures, like portraits.
+    [Sig("E8 ?? ?? ?? ?? 48 8B 07 45 33 C0 48 8B 96", Rip)]
+    void drawLayer(usize commands, i32 layer);
+}

@@ -34,7 +34,6 @@ pub const Camera = struct {
         self.tools = if (sdk.wraith.root()) |w| w.camera() else null;
         self.same_frame = clock.ticks(same_frame_ns);
 
-        if (self.tools) |t| t.setWorld(.{ .up = .pos_y, .look = .neg_z, .left_handed = false, .metre = 1 });
         self.look_at = try sdk.hooks.createFnWith(LookAt, try CameraLink.addresses.lookAt(), lookAt, self, .{ .enabled = true });
     }
 
@@ -58,7 +57,7 @@ pub const Camera = struct {
             if (self.tools) |t| if (eye) |e| if (target) |at| if (up) |u| self.steer(t, camera, drawn.?.index, e, at, u, &turned);
         }
         hook.original()(link, eye, target, up, turned, cull, keep_previous);
-        sdk.display.setView(camera.view, camera.proj);
+        sdk.scene.setCamera(drawn.?.index, camera.view, camera.proj, .{ .fov = camera.fov });
     }
 
     fn steer(self: *Camera, tools: W.FreeCamera, camera: *RenderCamera, index: u32, eye: *Vec4, target: *Vec4, up: *Vec4, roll: *f32) void {
@@ -72,7 +71,8 @@ pub const Camera = struct {
             .fov = camera.fov,
         };
         const before = view;
-        tools.camera(index, &view);
+        sdk.scene.setSpace(index, space);
+        tools.steer(index, &view);
         const moved = !std.meta.eql(view, before);
         self.last.?.view = view;
         self.last.?.moved = moved;
@@ -94,6 +94,9 @@ pub const Camera = struct {
 const Drawn = struct { camera: *RenderCamera, index: u32 };
 
 /// The renderer's camera the scene's drawn from
+/// The game's world: Y up, right-handed, looking down -Z.
+const space: sdk.scene.Space = .{ .up = .pos_y, .look = .neg_z, .left_handed = false, .metre = 1 };
+
 fn drawnCamera() ?Drawn {
     const cameras = (RenderCamera.cameras() catch null) orelse return null;
     const count = (RenderCamera.count() catch return null).*;

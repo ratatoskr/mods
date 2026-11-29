@@ -1,4 +1,4 @@
-//! Photo mode's camera extras: Lens (orthographic, near clip), Look (post-process overrides) and
+//! The scene window's camera extras: Lens (orthographic, near clip), Look (post-process overrides) and
 //! Clean shot (hiding the HUD and on-screen widgets). Lens and Look go through our camera modifier, so
 //! they're for whichever camera's on screen. Each setting's found by name, and any this Unreal hasn't
 //! got just isn't shown.
@@ -169,10 +169,10 @@ pub const Photo = struct {
     lock: sdk.sync.RwLock = .{},
     /// Under `lock`
     want: Want = .{},
-    /// Its parts of Photo mode, kept while they're in its slots
-    lens_part: sdk.slots.PhotoPart = .{ .info = .{ .id = "lens", .kind = "camera", .title = "Lens", .presentation = .foldout, .open = true, .order = 300 } },
-    look_info: sdk.slots.PhotoPart = .{ .info = .{ .id = "look", .kind = "camera", .title = "Look", .presentation = .foldout, .open = true, .order = 400 } },
-    clean_part: sdk.slots.PhotoPart = .{ .info = .{ .id = "clean_shot", .order = 450 } },
+    /// Its parts of the scene window, kept while they're in its slots
+    lens_part: sdk.slots.ScenePart = .{ .info = .{ .id = "lens", .kind = "camera", .title = "Lens", .presentation = .foldout, .open = true, .order = 300 } },
+    look_info: sdk.slots.ScenePart = .{ .info = .{ .id = "look", .kind = "camera", .title = "Look", .presentation = .foldout, .open = true, .order = 400 } },
+    clean_part: sdk.slots.ScenePart = .{ .info = .{ .id = "clean_shot", .order = 450 } },
     contributions: std.ArrayList(W.Contribution) = .empty,
     /// Every field of `FPostProcessSettings` that's a float or four, for Other. Set once in `start`
     all_fields: std.ArrayList(Named) = .empty,
@@ -201,23 +201,23 @@ pub const Photo = struct {
         if (self.off.look()) self.listFields(world.ue);
         if (self.off.lens()) loop.watch(camera.off.modify, self, onModify);
         if (self.off.look()) loop.watch(self.off.post.?, self, onPostProcess);
-        if (self.off.lens()) self.contribute("photo.inspector", &self.lens_part, drawLens);
-        // Without one, Wraith's own says there's none
-        if (self.off.look()) self.contribute("photo.inspector", &self.look_info, drawLook);
-        if (self.off.clean()) self.contribute("photo.toolbar", &self.clean_part, drawClean);
+        if (self.off.lens()) self.contribute("scene.inspector", &self.lens_part, drawLens);
+        // Without one there's no Look section
+        if (self.off.look()) self.contribute("scene.inspector", &self.look_info, drawLook);
+        if (self.off.clean()) self.contribute("scene.toolbar", &self.clean_part, drawClean);
         var found: usize = 0;
         for (self.off.fields) |f| found += @intFromBool(f != null);
-        if (!self.off.look()) log.warn("Photo mode has no look. {s}", .{noLook(&self.off)});
-        log.debug("Photo mode has {s}lens, {d} of {d} look settings, and {s}clean shot", .{ if (self.off.lens()) "" else "no ", if (self.off.look()) found else 0, items.len, if (self.off.clean()) "" else "no " });
+        if (!self.off.look()) log.warn("Photo Mode has no look. {s}", .{noLook(&self.off)});
+        log.debug("Photo Mode has {s}lens, {d} of {d} look settings, and {s}clean shot", .{ if (self.off.lens()) "" else "no ", if (self.off.look()) found else 0, items.len, if (self.off.clean()) "" else "no " });
     }
 
-    fn contribute(self: *Photo, slot: []const u8, part: *sdk.slots.PhotoPart, comptime draw: fn (*Photo, W.Slot.Target) void) void {
+    fn contribute(self: *Photo, slot: []const u8, part: *sdk.slots.ScenePart, comptime draw: fn (*Photo, W.Slot.Target) void) void {
         // An older Wraith has no slots, so there's just nothing to show
-        const c = sdk.slots.addPhotoPart(slot, part, self, draw) catch |err| return log.debug("No {s} in Photo mode: {t}", .{ part.info.id, err });
+        const c = sdk.slots.addScenePart(slot, part, self, draw) catch |err| return log.debug("No {s} in Photo Mode: {t}", .{ part.info.id, err });
         self.contributions.append(gpa, c) catch c.remove();
     }
 
-    /// Takes its parts out of Photo mode, waiting for a draw under way.
+    /// Takes its parts out of the scene window, waiting for a draw under way.
     pub fn stop(self: *Photo) void {
         for (self.contributions.items) |c| c.remove();
         self.contributions.deinit(gpa);
@@ -506,7 +506,7 @@ pub const Photo = struct {
         self.loop.call(obj, call.function, params[0..call.size]);
     }
 
-    // Photo mode's parts, on the render thread
+    // The scene window's parts, on the render thread
 
     fn drawLens(self: *Photo, _: W.Slot.Target) void {
         self.lock.lock();

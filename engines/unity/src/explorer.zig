@@ -718,15 +718,14 @@ pub const Explorer = struct {
 
     fn drawNode(self: *Explorer, tree: *const Tree, i: usize) void {
         const n = &tree.nodes[i];
-        var flags: c_int = ui.c.ImGuiTreeNodeFlags_OpenOnArrow | ui.c.ImGuiTreeNodeFlags_OpenOnDoubleClick | ui.c.ImGuiTreeNodeFlags_SpanAvailWidth;
-        if (n.first_child < 0) flags |= ui.c.ImGuiTreeNodeFlags_Leaf;
-        if (n.target.native == self.picked.native) flags |= ui.c.ImGuiTreeNodeFlags_Selected;
-        if (!n.active) ui.raw("ImGui_PushStyleColorImVec4")(ui.c.ImGuiCol_Text, ui.raw("ImGui_GetStyleColorVec4")(ui.c.ImGuiCol_TextDisabled).*);
-        const open = ui.raw("ImGui_TreeNodeEx")(ui.str(ui.format("{s}###{x}", .{ if (n.name.len > 0) n.name else "(no name)", n.target.native })), flags);
-        if (!n.active) ui.raw("ImGui_PopStyleColor")();
-        if (ui.raw("ImGui_IsItemClicked")() and !ui.raw("ImGui_IsItemToggledOpen")()) self.pick(n.target);
-        if (!open) return;
-        defer ui.raw("ImGui_TreePop")();
+        const node = ui.pickNode(ui.format("{s}###{x}", .{ if (n.name.len > 0) n.name else "(no name)", n.target.native }), .{
+            .picked = n.target.native == self.picked.native,
+            .leaf = n.first_child < 0,
+            .dim = !n.active,
+        });
+        if (node.clicked) self.pick(n.target);
+        defer node.end();
+        if (!node.open) return;
         var at = n.first_child;
         while (at >= 0) : (at = tree.nodes[@intCast(at)].next) self.drawNode(tree, @intCast(at));
     }

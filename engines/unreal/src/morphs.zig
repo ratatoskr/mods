@@ -67,7 +67,7 @@ pub const Morphs = struct {
     /// Every morph target on `components`' meshes, with a name and mesh for posing. Game thread
     /// only, with every one of them live, so their meshes and morph targets are too, and it's all
     /// read plainly.
-    pub fn collect(self: *Morphs, a: std.mem.Allocator, components: []const usize, shapes: *std.ArrayList(Shape), list: *std.ArrayList(W.Posing.Shape)) !void {
+    pub fn collect(self: *Morphs, a: std.mem.Allocator, components: []const usize, shapes: *std.ArrayList(Shape), list: *std.ArrayList(sdk.scene.Shape)) !void {
         const mem = self.ue.mem;
         var buf: [256]u8 = undefined;
         for (components) |c| {

@@ -1,5 +1,5 @@
 // ed9::script::Manager, which runs the game's scripts.
-[Instance("48 8B 35 ?? ?? ?? ?? 75", Rip), Tweak("Story")]
+[Instance("48 8B 1D ?? ?? ?? ?? B8", Rip), Tweak("Story")]
 struct GameScriptManager {
     // GetGlobalWork and SetGlobalWork's 256 values
     [0x12110, Flatten]

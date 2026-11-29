@@ -61,7 +61,7 @@ const Skeleton = struct {
     name: []const u8,
     /// Its mesh's slot in the object array, to tell it's still there without reading it.
     slot: u32,
-    bones: []W.Posing.Bone,
+    bones: []sdk.scene.Bone,
     /// As the game last animated it.
     base: []Mat4,
     edited: bool = false,
@@ -70,7 +70,7 @@ const Skeleton = struct {
     ring: u8 = 0,
     /// Its blend shapes, over it and the meshes that follow it.
     shapes: []morphs_.Shape = &.{},
-    shape_list: []W.Posing.Shape = &.{},
+    shape_list: []sdk.scene.Shape = &.{},
     arena: std.heap.ArenaAllocator,
 };
 
@@ -251,7 +251,8 @@ pub const Posing = struct {
             }
         }
         @memcpy(matrices, input);
-        self.service.pose(.{ .id = component, .name = sk.name, .bones = sk.bones, .to_world = mesh.to_world }, &matrices[0]);
+        sdk.scene.setCharacter(component, sk.name, mesh.to_world, sk.bones);
+        self.service.pose(sdk.scene.character(component), &matrices[0]);
         sk.edited = false;
         // Unreal passes arrays around, so a bone can have what posing wrote a few frames back
         sk.ring = (sk.ring + 1) % wrote_kept;
@@ -278,7 +279,8 @@ pub const Posing = struct {
         const weights = Scratch.room(f32, &s.weights, n) orelse return;
         for (sk.shapes, weights_in) |sh, *w| w.* = m.weight(anim, sh.name);
         @memcpy(weights, weights_in);
-        self.service.shapes(component, sk.shape_list, &weights[0]);
+        sdk.scene.setShapes(component, sk.shape_list);
+        self.service.shapes(sdk.scene.character(component), &weights[0]);
         for (sk.shapes, weights, weights_in) |*sh, w, in| m.set(sh, if (w != in) w else null);
     }
 
@@ -335,7 +337,7 @@ pub const Posing = struct {
         if (total < 3) return error.NoBones;
         const n: u32 = total;
         const fnames = try a.alloc(FName, n);
-        const bones = try a.alloc(W.Posing.Bone, n);
+        const bones = try a.alloc(sdk.scene.Bone, n);
         var buf: [256]u8 = undefined;
         // Parents come before children, so the first ones are a whole skeleton
         for (0..n) |i| {
@@ -350,7 +352,7 @@ pub const Posing = struct {
         const outer = self.ue.mem.live(usize, component + self.ue.outerAt());
         const owner = if (outer != 0) outer else component;
         var shapes: std.ArrayList(morphs_.Shape) = .empty;
-        var list: std.ArrayList(W.Posing.Shape) = .empty;
+        var list: std.ArrayList(sdk.scene.Shape) = .empty;
         if (self.morphs) |*m| {
             // A face is often its own mesh following the body
             var with: [16]usize = undefined;
@@ -451,7 +453,7 @@ pub const Posing = struct {
         if (o.interval) |i| {
             if (mem.live(f32, component + i) != 0) mem.setLive(f32, component + i, 0);
         }
-        if (!h.detailed) h.detailed = self.service.wanted(component);
+        if (!h.detailed) h.detailed = self.service.wanted(sdk.scene.character(component));
         if (h.detailed) if (o.forced_lod_at) |l| {
             if (mem.live(i32, component + l) != 1) self.setInt(component, o.forced_lod, 1);
         };

@@ -1,7 +1,7 @@
 //! Final Fantasy VII Remake Intergrade and Rebirth. Both set Unreal's time dilation themselves each
 //! frame, from `EndGameState.GameSpeed`, channels the game multiplies together, so Wraith's speed
 //! goes on the debug one. Their renderers go by Square Enix's own post-process fields for some of
-//! Photo mode's Look, so each game points Look at those, and hides what it ignores. The Unreal
+//! Look, so each game points Look at those, and hides what it ignores. The Unreal
 //! plugin does the rest.
 
 const std = @import("std");
@@ -132,11 +132,11 @@ pub const Plugin = struct {
     fn setLook(self: *Plugin, unreal: ue.Unreal) void {
         for (self.game.look) |l| unreal.setLook(l[0], l[1]) catch |err| switch (err) {
             error.NotReady => return,
-            else => log.warn("Photo mode's {s} can't be the game's {s}: {t}", .{ l[0], l[1], err }),
+            else => log.warn("Look's {s} can't be the game's {s}: {t}", .{ l[0], l[1], err }),
         };
         for (self.game.needs) |l| unreal.lookNeeds(l[0], l[1], l[2]) catch |err| switch (err) {
             error.NotReady => return,
-            else => log.warn("Photo mode's {s} can't set the game's {s} too: {t}", .{ l[0], l[1], err }),
+            else => log.warn("Look's {s} can't set the game's {s} too: {t}", .{ l[0], l[1], err }),
         };
         self.looked = true;
     }

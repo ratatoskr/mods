@@ -1,4 +1,4 @@
-//! Photo mode's camera extras: Lens (orthographic, near clip) on whichever camera's on screen, Look
+//! The scene window's camera extras: Lens (orthographic, near clip) on whichever camera's on screen, Look
 //! (post-processing through a global volume of ours, in URP, HDRP or Post-Processing v2) and Clean
 //! shot (hiding the game's UI canvases). Each setting's found by name, and any this Unity hasn't got
 //! just isn't shown. The log says what's missing.
@@ -252,7 +252,7 @@ const Volume = struct {
 const start_priority = 10_000;
 
 /// Our volume's GameObject, so it's known in Unity's own tools.
-const volume_name = "Wraith photo mode look";
+const volume_name = "Wraith look";
 
 /// Frames between looks for new canvases while Clean shot's on.
 const rescan_frames = 30;
@@ -273,10 +273,10 @@ pub const Photo = struct {
     lock: sdk.sync.RwLock = .{},
     /// Under `lock`
     want: Want = .{},
-    /// Its parts of Photo mode, kept while they're in its slots
-    lens_part: sdk.slots.PhotoPart = .{ .info = .{ .id = "lens", .kind = "camera", .title = "Lens", .presentation = .foldout, .open = true, .order = 300 } },
-    look_info: sdk.slots.PhotoPart = .{ .info = .{ .id = "look", .kind = "camera", .title = "Look", .presentation = .foldout, .open = true, .order = 400 } },
-    clean_part: sdk.slots.PhotoPart = .{ .info = .{ .id = "clean_shot", .order = 450 } },
+    /// Its parts of the scene window, kept while they're in its slots
+    lens_part: sdk.slots.ScenePart = .{ .info = .{ .id = "lens", .kind = "camera", .title = "Lens", .presentation = .foldout, .open = true, .order = 300 } },
+    look_info: sdk.slots.ScenePart = .{ .info = .{ .id = "look", .kind = "camera", .title = "Look", .presentation = .foldout, .open = true, .order = 400 } },
+    clean_part: sdk.slots.ScenePart = .{ .info = .{ .id = "clean_shot", .order = 450 } },
     contributions: std.ArrayList(W.Contribution) = .empty,
     /// Look, among `contributions`, for taking out if its volume can't be made
     look_part: ?W.Contribution = null,
@@ -315,10 +315,10 @@ pub const Photo = struct {
         self.near.find(managed);
         if (self.calls.volumes()) self.findLook();
         self.say();
-        if (self.hasLens()) _ = self.contribute("photo.inspector", &self.lens_part, drawLens);
-        // Without one, Wraith's own says there's none
-        if (self.hasLook()) self.look_part = self.contribute("photo.inspector", &self.look_info, drawLook);
-        if (self.calls.canvases()) _ = self.contribute("photo.toolbar", &self.clean_part, drawClean);
+        if (self.hasLens()) _ = self.contribute("scene.inspector", &self.lens_part, drawLens);
+        // Without one there's no Look section
+        if (self.hasLook()) self.look_part = self.contribute("scene.inspector", &self.look_info, drawLook);
+        if (self.calls.canvases()) _ = self.contribute("scene.toolbar", &self.clean_part, drawClean);
     }
 
     /// The first pipeline whose volume class is there and has any of the items.
@@ -345,14 +345,14 @@ pub const Photo = struct {
 
     /// What it found, and what's missing, so a game where something doesn't show can be looked into.
     fn say(self: *const Photo) void {
-        if (!self.ortho.has() or !self.size.has()) log.debug("Photo mode has no orthographic, since this Unity's camera has no {s}", .{if (!self.ortho.has()) "orthographic" else "orthographicSize"});
-        if (!self.near.has()) log.debug("Photo mode has no near clip, since this Unity's camera has no nearClipPlane", .{});
+        if (!self.ortho.has() or !self.size.has()) log.debug("Photo Mode has no orthographic, since this Unity's camera has no {s}", .{if (!self.ortho.has()) "orthographic" else "orthographicSize"});
+        if (!self.near.has()) log.debug("Photo Mode has no near clip, since this Unity's camera has no nearClipPlane", .{});
         if (self.calls.volumes()) if (self.pipeline) |p| {
             var count: usize = 0;
             for (self.found) |f| count += @intFromBool(f);
-            log.debug("Photo mode's look goes through {s}, with {d} of {d} settings", .{ p.name, count, items.len });
-        } else self.sayRendering() else log.warn("Photo mode has no look. This Unity can't add components to the scene.", .{});
-        if (!self.calls.canvases()) log.debug("Photo mode has no clean shot, since this Unity can't turn its canvases off", .{});
+            log.debug("Look goes through {s}, with {d} of {d} settings", .{ p.name, count, items.len });
+        } else self.sayRendering() else log.warn("Photo Mode has no look. This Unity can't add components to the scene.", .{});
+        if (!self.calls.canvases()) log.debug("Photo Mode has no clean shot, since this Unity can't turn its canvases off", .{});
     }
 
     /// Which of the game's assemblies look like they draw, for working out what it uses instead.
@@ -369,7 +369,7 @@ pub const Photo = struct {
             if (list.items.len > 0) list.appendSlice(gpa, ", ") catch break;
             list.appendSlice(gpa, image) catch break;
         }
-        log.warn("Photo mode has no look. It has no URP, HDRP or Post-Processing v2. Its drawing assemblies: {s}", .{if (list.items.len > 0) list.items else "none"});
+        log.warn("Photo Mode has no look. It has no URP, HDRP or Post-Processing v2. Its drawing assemblies: {s}", .{if (list.items.len > 0) list.items else "none"});
     }
 
     fn hasOrtho(self: *const Photo) bool {
@@ -384,10 +384,10 @@ pub const Photo = struct {
         return self.pipeline != null and std.mem.indexOfScalar(bool, &self.found, true) != null;
     }
 
-    fn contribute(self: *Photo, slot: []const u8, part: *sdk.slots.PhotoPart, comptime draw: fn (*Photo, W.Slot.Target) void) ?W.Contribution {
+    fn contribute(self: *Photo, slot: []const u8, part: *sdk.slots.ScenePart, comptime draw: fn (*Photo, W.Slot.Target) void) ?W.Contribution {
         // An older Wraith has no slots, so there's just nothing to show
-        const c = sdk.slots.addPhotoPart(slot, part, self, draw) catch |err| {
-            log.debug("No {s} in Photo mode: {t}", .{ part.info.id, err });
+        const c = sdk.slots.addScenePart(slot, part, self, draw) catch |err| {
+            log.debug("No {s} in Photo Mode: {t}", .{ part.info.id, err });
             return null;
         };
         self.contributions.append(gpa, c) catch {
@@ -397,7 +397,7 @@ pub const Photo = struct {
         return c;
     }
 
-    /// Takes Look out, so Wraith's own says there's none. Waits for a draw under way, so not under `lock`.
+    /// Takes Look out. Waits for a draw under way, so not under `lock`.
     fn withdrawLook(self: *Photo) void {
         self.parts_lock.lock();
         defer self.parts_lock.unlock();
@@ -410,7 +410,7 @@ pub const Photo = struct {
         c.remove();
     }
 
-    /// Takes its parts out of Photo mode, waiting for a draw under way.
+    /// Takes its parts out of the scene window, waiting for a draw under way.
     pub fn stop(self: *Photo) void {
         self.parts_lock.lock();
         defer self.parts_lock.unlock();
@@ -421,7 +421,7 @@ pub const Photo = struct {
     }
 
     pub fn deinit(self: *Photo) void {
-        if (self.volume != null or self.hidden.items.len > 0) log.info("Photo mode's look and hidden canvases weren't put back, since the plugin stopped without winding down", .{});
+        if (self.volume != null or self.hidden.items.len > 0) log.info("Look and the hidden canvases weren't put back, since the plugin stopped without winding down", .{});
         self.hidden.deinit(gpa);
     }
 
@@ -564,7 +564,7 @@ pub const Photo = struct {
     fn makeVolume(self: *Photo) !void {
         var step: []const u8 = "";
         self.makeVolumeSteps(&step) catch |err| {
-            log.warn("Couldn't make Photo mode's look volume, at {s}: {t}", .{ step, err });
+            log.warn("Couldn't make Look's volume, at {s}: {t}", .{ step, err });
             return err;
         };
     }
@@ -607,7 +607,7 @@ pub const Photo = struct {
         self.volume.?.profile = try m.hold(profile.object);
         step.* = "switching it on";
         _ = try m.invoke("UnityEngine.GameObject", "SetActive", made.object, &.{.{ .kind = .flag, .flag = true }});
-        log.debug("Photo mode's look is a {s} volume on layer {d}, at priority {d}", .{ p.name, layer, self.priority });
+        log.debug("Look is a {s} volume on layer {d}, at priority {d}", .{ p.name, layer, self.priority });
     }
 
     /// A volume's setting through its property, which newer pipelines have over a private field,
@@ -785,7 +785,7 @@ pub const Photo = struct {
         self.hidden.clearRetainingCapacity();
     }
 
-    // Photo mode's parts, on the render thread
+    // The scene window's parts, on the render thread
 
     fn drawLens(self: *Photo, _: W.Slot.Target) void {
         self.lock.lock();

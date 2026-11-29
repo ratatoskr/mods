@@ -1,0 +1,51 @@
+namespace YsX;
+
+// ysX::CCamera, the game's camera, one global: an fdk::Camera itself, with how it follows, blends
+// and keeps out of walls after that. So the manager is the camera, and it takes no controller.
+struct CameraManager {
+    // Works out where it looks this frame, from the player, a follow target or a cutscene, keeps it
+    // out of walls, then rebuilds its matrices.
+    [Sig("E8 ?? ?? ?? ?? 48 8B 07 48 8B 88", Rip)]
+    void applyCamera(f32 dt);
+}
+
+// fdk::Camera, a look-at camera. Y is up, and it's right-handed, looking down -Z. Matrices are
+// row-major, row-vector style, so clip = [x y z 1] * view_proj. Horizon's matrices, with its lens
+// 0x30 further on, and no off-axis shift.
+struct Camera {
+    [0x08]
+    Vec3 eye;
+
+    [0x18]
+    Vec3 target;
+
+    [0x28]
+    Vec3 up;
+
+    [0x68]
+    Mat4 view;
+
+    [0xA8]
+    Mat4 proj;
+
+    [0xE8]
+    Mat4 view_proj;
+
+    [0x1B8]
+    f32 fov; // vertical in radians
+
+    [0x1BC]
+    f32 aspect;
+
+    [0x1C0]
+    f32 near;
+
+    [0x1C4]
+    f32 far;
+
+    [0x1C8]
+    f32 roll;
+
+    // Builds view, proj and view_proj from the fields above
+    [Virtual(2)] void updateMatrices();
+}

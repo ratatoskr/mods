@@ -11,7 +11,7 @@ const Update = *const SlowRateManager.Fns.update;
 /// The player and some bosses are outside the world's group, so it's the outermost.
 const outermost = 0;
 
-/// Longer than this without an update and the game loop's paused, like in Photo mode.
+/// Longer than this without an update and the game loop's paused, like while Wraith's paused it.
 const paused_ns = 100 * std.time.ns_per_ms;
 
 var started: ?*Speed = null;

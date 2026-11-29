@@ -1,5 +1,5 @@
 // ed9::savedata::Manager, everything that goes in a save.
-[Instance("48 8B 0D ?? ?? ?? ?? 3D", Rip), Tweak("Money & points")]
+[Instance("3E 48 8B 1D", Rip), Tweak("Money & points")]
 struct GameStateManager {
     // Every character's level, HP, EP and the rest, by roster slot
     [0x196EC0, Hidden]
@@ -39,11 +39,11 @@ struct GameStateManager {
     bool spawnItem(u32 itemId, u32 quantity);
 
     // SubItem
-    [Sig("E8 ?? ?? ?? ?? 48 8B FD 48 8B 56 ?? 48 8B 6C 24", Rip)]
+    [Sig("E8 ?? ?? ?? ?? FF C7 48 8B CB", Rip)]
     bool subItem(u32 itemId, u32 quantity);
 
     // The first time a dish is made, which adds its gourmet points
-    [Sig("E8 ?? ?? ?? ?? BA ?? ?? ?? ?? 49 8B 8C 24 ?? ?? ?? ?? E8", Rip)]
+    [Sig("E8 ?? ?? ?? ?? BA ?? ?? ?? ?? 49 8B 8C 24", Rip)]
     bool learnRecipe(u32 recipe);
 }
 

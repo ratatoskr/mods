@@ -1,3 +1,5 @@
+namespace Kai;
+
 // ed9::camera::Manager.
 struct CameraManager {
     [0x690] 
@@ -8,7 +10,7 @@ struct CameraManager {
     void applyCamera(f32 dt, i32 index);
 
     // Moves the camera on by `dt`, from the player's controls or a cutscene.
-    [Sig("E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 48 8D 54 24 20 E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 41 0F 28 C9", Rip)]
+    [Sig("F6 81 ?? ?? ?? ?? ?? 74 ?? 44 8B 81")]
     void update(f32 dt);
 }
 

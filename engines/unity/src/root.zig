@@ -31,7 +31,7 @@ pub const Plugin = struct {
     /// Taken in `start`, so nobody's ticks run on the render thread first.
     ticks: ?sdk.Lease = null,
     camera: Camera = .{},
-    /// Lens, Look and Clean shot in Photo mode
+    /// Lens, Look and Clean shot in the scene window
     photo: Photo = .{},
     render: Render = .{},
     scene: ?Scene = null,

@@ -1,5 +1,5 @@
 // ed9::fieldmap::Manager, the field and who's on it.
-[Instance("48 89 05 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? E8", Rip)]
+[Instance("48 8B 0D ?? ?? ?? ?? B3", Rip)]
 struct FieldManager {
     // Each route's party, 11 of them, like Van's, Rean's, Kevin's and Grim Garten's
     [0x600]
@@ -11,7 +11,7 @@ struct FieldManager {
 
     // ApplyPartyCharas, putting the party's characters on the field after it changes. `now`
     // does it straight away, else on the field's next update, like a script's party command.
-    [Sig("48 83 EC ?? 45 84 C0 74 ?? E8 ?? ?? ?? ?? 48 8B 0D")]
+    [Sig("48 83 EC ?? 45 84 C0")]
     void applyParty(u32 flags, bool now);
 }
 
@@ -32,7 +32,7 @@ struct Party {
     u32 front;
 
     // Joins at the back, or wherever `flags` puts them. False if they're in it already.
-    [Sig("40 55 57 41 56 48 83 EC ?? 45 8B F0 8B EA 48 8B F9")]
+    [Sig("40 55 57 41 56 48 83 EC ?? 45 8B F0")]
     bool add(u32 chrid, u32 flags);
 
     // Joins at `index`, or where `add` would put them for -1. Someone already in it moves there and
@@ -44,11 +44,11 @@ struct Party {
     bool remove(u32 chrid);
 
     // Where they are, or -1
-    [Sig("E8 ?? ?? ?? ?? 8B F8 45 85 F6 78 ?? 48 8B CE E8", Rip)]
+    [Sig("E8 ?? ?? ?? ?? 03 C7 EB", Rip)]
     i32 indexOf(u32 chrid);
 
     // Makes them the leader if they're one of the 4 attacking, else whoever is
-    [Sig("48 83 EC ?? 44 8B 91 ?? ?? ?? ?? 33 C0 4C 8B C9")]
+    [Sig("48 83 EC ?? 44 8B 91 ?? ?? ?? ?? 33 C0")]
     void setLeader(u32 chrid);
 
     // How many attack or support, up to 8. Moves the rest along to fit.
@@ -104,7 +104,7 @@ enum PartyLock : u8 {
 // ed9::minigame::FIOSneaking, sneaking past lasers as FIO.
 struct FioSneaking {
     // A laser's seen FIO
-    [Sig("40 53 56 41 56 48 83 EC ?? 48 63 41 ?? 4C 8B F1")]
+    [Sig("40 53 56 41 56 48 83 EC ?? 48 63 41")]
     void laserHit();
 }
 
@@ -124,6 +124,6 @@ struct Fishing {
 struct FishingSpot {
     // Rolls which fish bites, from how likely each is here, and how big it is. Gives its id, which
     // is also its item's
-    [Sig("E8 ?? ?? ?? ?? 44 8B E0 89 86 ?? ?? ?? ?? 8B D0", Rip)]
+    [Sig("E8 ?? ?? ?? ?? 44 8B E0 89 86", Rip)]
     u32 pickFish(f32* size);
 }

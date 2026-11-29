@@ -1,25 +1,23 @@
-// The global that holds the renderer, among much else.
-[Instance("48 8B 0D ?? ?? ?? ?? B3", Rip)]
+namespace Kuro2;
+
+// ed9::fieldmap::Manager, the field and much else, with the renderer.
+[Instance("66 4C 8B 0D", Rip)]
 struct Graphics {
-    [0x668]
+    [0x5E0]
     Renderer* renderer;
 }
 
 // The game's renderer, with each screen effect its post pass runs.
 struct Renderer {
-    [0xA28]
+    [0xB38]
     DepthOfField* depth_of_field;
 
     // Black and white, which scripts fade in for flashbacks
-    [0xA70]
+    [0xB80]
     MonotoneFilter* monotone;
 
-    [0xA78]
+    [0xB88]
     ScreenFilter* negative;
-
-    // Blurs the whole screen
-    [0xAA0]
-    ScreenFilter* bokeh;
 }
 
 // A value easing from `from` to `to` over `time` seconds, which `now` is. The game's setters start
@@ -80,7 +78,7 @@ struct DepthOfField {
     u8 on;
 }
 
-// A screen filter with a strength, like the negative and bokeh ones. On while it's above 0.
+// A screen filter with a strength, like the negative one. On while it's above 0.
 struct ScreenFilter {
     [0x10]
     Ease amount;

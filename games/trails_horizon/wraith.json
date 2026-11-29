@@ -6,9 +6,15 @@
   "apiVersion": 3,
   "provider": "native",
   "title": "Trails Horizon",
-  "summary": "The free camera, posing, clean shot, game speed and pause, and money, item and script tweaks for Trails beyond the Horizon.",
+  "summary": "Money, item, battle, party and minigame tweaks for Trails beyond the Horizon, and its Party window. The FDK plugin does photo mode.",
   "author": "Asgard",
   "descriptionFile": "README.md",
+  "depends": [
+    "fdk"
+  ],
+  "devDepends": {
+    "fdk": "../../engines/fdk"
+  },
   "arches": [
     "x64"
   ],

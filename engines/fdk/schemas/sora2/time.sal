@@ -1,0 +1,21 @@
+namespace Sora2;
+
+// High Speed Mode. The game's update scales each frame's time by it, so everything in the world
+// goes faster, while play time and the UI keep real time.
+struct HighSpeed {
+    // How much faster the game runs now: 1 with High Speed Mode off, else its setting for what's
+    // going on, like a battle or the field.
+    [Sig("E8 ?? ?? ?? ?? 0F B6 8E", Rip)]
+    f32 scale();
+}
+
+// sora::Application, the game.
+struct Application {
+    [0x1C8]
+    HighSpeed* high_speed;
+
+    // The update while playing, rather than at the title or loading. Scales `dt` by High Speed
+    // Mode, then updates the world and camera with it. The UI gets the frame's own.
+    [Sig("48 89 5C 24 ?? 55 56 57 41 54 41 55 41 56 41 57 48 83 EC ?? 0F 29 74 24 ?? 0F 29 7C 24 ?? 44 0F 29 44 24")]
+    void updateInGame(f32 dt);
+}

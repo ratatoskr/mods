@@ -1,0 +1,17 @@
+namespace YsX;
+
+// The game's world, whose time scale the in-game update multiplies each frame's time by, like for
+// Mana Turbo's slowdowns.
+struct HighSpeed {
+    // How fast the world runs now, 1 normally
+    [Sig("48 8B 81 ?? ?? ?? ?? F3 0F 10 81")]
+    f32 scale();
+}
+
+// ysX::CApp, the game.
+struct Application {
+    // The update while playing, after the main one. Scales `dt` by the world's scale, then updates
+    // the world and its models with both.
+    [Sig("48 89 5C 24 ?? 55 56 57 48 83 EC ?? 48 8B F1 0F 29 74 24")]
+    void updateInGame(f32 dt);
+}

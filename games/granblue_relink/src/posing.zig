@@ -69,7 +69,7 @@ pub const Posing = struct {
 
     // The character's skeleton, parents first. Each as long as the biggest character so far, grown
     // before any's added, since each bone's name is in `names`
-    bones: []W.Posing.Bone = &.{},
+    bones: []sdk.scene.Bone = &.{},
     names: [][20]u8 = &.{},
     own: []Mat4 = &.{},
     posed: []Mat4 = &.{},
@@ -168,7 +168,8 @@ pub const Posing = struct {
         @memcpy(self.posed[0..n], self.own[0..n]);
         var label: [32]u8 = undefined;
         const name = objectName(&label, model);
-        self.service.pose(.{ .id = id, .name = name, .bones = self.bones[0..n], .to_world = .identity }, &self.posed[0]);
+        sdk.scene.setCharacter(id, name, .identity, self.bones[0..n]);
+        self.service.pose(sdk.scene.character(id), &self.posed[0]);
 
         for (self.members.items) |slot| self.keepChanges(&self.known.items[slot]);
         for (0..count) |j| self.by_number[numberOf(&joints[j])] = -1;
@@ -341,7 +342,7 @@ pub const Posing = struct {
 
     /// Room for a character of up to `count` bones. False out of memory.
     fn fitCharacter(self: *Posing, count: usize) bool {
-        return grow(W.Posing.Bone, &self.bones, count) and grow([20]u8, &self.names, count) and
+        return grow(sdk.scene.Bone, &self.bones, count) and grow([20]u8, &self.names, count) and
             grow(Mat4, &self.own, count) and grow(Mat4, &self.posed, count);
     }
 

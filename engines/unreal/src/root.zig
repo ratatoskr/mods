@@ -46,7 +46,7 @@ pub const Plugin = struct {
     view_lease: ?sdk.Lease = null,
     console: Console = .{},
     camera: Camera = .{},
-    /// Lens, Look and Clean shot in Photo mode
+    /// Lens, Look and Clean shot in the scene window
     photo: Photo = .{},
     meshes: ?Meshes = null,
     posing: ?Posing = null,

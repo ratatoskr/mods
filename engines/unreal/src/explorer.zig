@@ -1282,17 +1282,16 @@ pub const Explorer = struct {
 
     fn drawNode(self: *Explorer, tree: *const Tree, i: usize) void {
         const n = &tree.nodes[i];
-        var flags: c_int = ui.c.ImGuiTreeNodeFlags_OpenOnArrow | ui.c.ImGuiTreeNodeFlags_OpenOnDoubleClick | ui.c.ImGuiTreeNodeFlags_SpanAvailWidth;
-        if (n.first_child < 0) flags |= ui.c.ImGuiTreeNodeFlags_Leaf;
-        if (n.level) flags |= ui.c.ImGuiTreeNodeFlags_DefaultOpen;
-        if (n.object == self.picked_node) flags |= ui.c.ImGuiTreeNodeFlags_Selected;
-        if (n.hidden) ui.raw("ImGui_PushStyleColorImVec4")(ui.c.ImGuiCol_Text, ui.raw("ImGui_GetStyleColorVec4")(ui.c.ImGuiCol_TextDisabled).*);
         const label = if (n.level) ui.format("{s}###{x}", .{ n.name, n.object }) else ui.format("{s}  {s}###{x}", .{ n.name, n.class, n.object });
-        const open = ui.raw("ImGui_TreeNodeEx")(ui.str(label), flags);
-        if (n.hidden) ui.raw("ImGui_PopStyleColor")();
-        if (ui.raw("ImGui_IsItemClicked")() and !ui.raw("ImGui_IsItemToggledOpen")()) self.pick(n.object, n.object);
-        if (!open) return;
-        defer ui.raw("ImGui_TreePop")();
+        const node = ui.pickNode(label, .{
+            .picked = n.object == self.picked_node,
+            .leaf = n.first_child < 0,
+            .open_at_first = n.level,
+            .dim = n.hidden,
+        });
+        if (node.clicked) self.pick(n.object, n.object);
+        defer node.end();
+        if (!node.open) return;
         var at = n.first_child;
         while (at >= 0) : (at = tree.nodes[@intCast(at)].next) self.drawNode(tree, @intCast(at));
     }

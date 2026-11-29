@@ -41,7 +41,7 @@ pub const Render = struct {
     ticks: ?sdk.Lease = null,
     camera: *Camera = undefined,
     posing: ?*Posing = null,
-    /// Photo mode's lens, look and clean shot, after the camera's picked
+    /// Lens, Look and Clean shot, after the camera's picked
     photo: ?*Photo = null,
     /// Put on at the start of each frame
     speed: ?*Speed = null,
@@ -181,6 +181,6 @@ pub const Render = struct {
             if (self.step == null) if (self.scene) |s| s.tick();
         }
         self.camera.steer(camera);
-        camera_.publishView(e, camera);
+        camera_.publishView(e, self.camera.idOf(camera), camera);
     }
 };

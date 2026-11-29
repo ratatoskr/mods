@@ -1,0 +1,94 @@
+namespace YsX;
+
+// fdk::ModelInstance
+struct ModelInstance {
+    // Its node, named after the model file. Its first child is the model's `world` node, with the
+    // skeleton under it.
+    [0x48]
+    DagNode* root;
+
+    // What the model update tells once it's animated, before `updateModifiers`. Characters have
+    // one, props don't.
+    [0xD8]
+    usize listener;
+
+    // What's attached to it, like weapons, as `Attachment*`s, each placed on one of its bones right
+    // after `updateModifiers`
+    [0x100]
+    usize attachments;
+
+    [0x108]
+    usize attachment_count;
+
+    // IK and the other bone controllers, then dynamic bones like ears, tails and hair. The models
+    // attached to it, like accessories, are placed after this.
+    [Sig("48 89 5C 24 ?? 48 89 6C 24 ?? 56 57 41 54 48 81 EC")]
+    void updateModifiers(f32 dt, usize context, ?f32* step);
+}
+
+// ysX::CBasicChr, any character, party and NPCs and monsters alike.
+struct Chara {
+    [0x1B0]
+    ModelInstance* model;
+
+    // Its row in the name table. The ones the game makes up as it goes, from 0x200000, have none.
+    [0x790]
+    u32 chrid;
+
+    // Its model's been animated, right before the model's modifiers. Bound to its model's listener.
+    [Sig("48 8D 05 ?? ?? ?? ?? 48 89 45 ?? 0F B6 44 24 ?? 88 45 ?? 0F B6 44 24 ?? 88 45 ?? 48 89 5D ?? 48 8D 45 ?? 48 89 45 ?? 48 89 75", Rip)]
+    void onModelUpdate(f32 dt, ModelInstance* model);
+}
+
+// ysX::CGame, with the game's data tables in it.
+[Instance("F2 48 8B 15", Rip)]
+struct Game {
+    // Where its `NameTable` starts
+    [0x205F0]
+    u8 name_table;
+}
+
+// ysX::CNameTable, t_name.tbl, by chrid.
+struct NameTable {
+    [Sig("E8 ?? ?? ?? ?? 44 8B 70", Rip)]
+    NameRow* find(u32 chrid);
+}
+
+struct NameRow {
+    [0x8]
+    cstring name;
+}
+
+// A model attached to one of another's bones, like a weapon in a hand.
+struct Attachment {
+    [0x0]
+    ModelInstance* model;
+
+    // The bone it hangs off, in the model it's attached to
+    [0x10]
+    DagNode* bone;
+
+    // Its placing (at 40 55 53 56 57 41 56 48 8D AC 24) is left out: it runs the model's physics,
+    // which then swing as it's moved while paused. It's followed by hand instead.
+}
+
+// fdk::DAGNode, one per bone. A tree of first children and next siblings. Its transform's 0x10
+// further on than Horizon's.
+[Size(0x1C0)]
+struct DagNode {
+    [0x08]
+    DagNode* parent;
+
+    [0x10]
+    DagNode* child;
+
+    [0x18]
+    DagNode* sibling;
+
+    // In the world, row-vector style
+    [0x78]
+    Mat4 world;
+
+    [0x138]
+    utf8[64] name;
+}

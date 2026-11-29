@@ -275,21 +275,21 @@ fn grow(comptime T: type, list: *[]T, n: usize) bool {
 
 /// What a frame works on, kept off Unity's main thread's stack, as big as the biggest character so far.
 const Scratch = struct {
-    bones: []W.Posing.Bone = &.{},
+    bones: []sdk.scene.Bone = &.{},
     matrices: []Mat4 = &.{},
     input: []Mat4 = &.{},
     /// Where each bone goes as dead ones come out
     to: []i32 = &.{},
-    shapes: []W.Posing.Shape = &.{},
+    shapes: []sdk.scene.Shape = &.{},
     weights: []f32 = &.{},
     weights_in: []f32 = &.{},
 
     fn fitBones(sc: *Scratch, n: usize) bool {
-        return grow(W.Posing.Bone, &sc.bones, n) and grow(Mat4, &sc.matrices, n) and grow(Mat4, &sc.input, n);
+        return grow(sdk.scene.Bone, &sc.bones, n) and grow(Mat4, &sc.matrices, n) and grow(Mat4, &sc.input, n);
     }
 
     fn fitShapes(sc: *Scratch, n: usize) bool {
-        return grow(W.Posing.Shape, &sc.shapes, n) and grow(f32, &sc.weights, n) and grow(f32, &sc.weights_in, n);
+        return grow(sdk.scene.Shape, &sc.shapes, n) and grow(f32, &sc.weights, n) and grow(f32, &sc.weights_in, n);
     }
 
     fn deinit(sc: *Scratch) void {
@@ -670,7 +670,8 @@ pub const Posing = struct {
             s.shapes[i] = .{ .name = a.shape_names[i].get(), .mesh = r.name.get() };
         };
         const count = a.shape_count;
-        self.service.shapes(a.native, s.shapes[0..count], &s.weights[0]);
+        sdk.scene.setShapes(a.native, s.shapes[0..count]);
+        self.service.shapes(sdk.scene.character(a.native), &s.weights[0]);
 
         for (a.renderers[0..a.renderer_count]) |r| for (0..r.count) |j| {
             const i = r.first + j;
@@ -802,7 +803,8 @@ pub const Posing = struct {
             }
         }
         const hand = zone_hand.begin();
-        self.service.pose(.{ .id = a.native, .name = a.name.get(), .bones = s.bones[0..count], .to_world = .identity }, &s.matrices[0]);
+        sdk.scene.setCharacter(a.native, a.name.get(), .identity, s.bones[0..count]);
+        self.service.pose(sdk.scene.character(a.native), &s.matrices[0]);
         hand.end();
         const write = zone_write.begin();
         defer write.end();
