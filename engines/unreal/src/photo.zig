@@ -17,14 +17,25 @@ const console = @import("console.zig");
 const log = sdk.log.scoped(.unreal);
 const gpa = std.heap.smp_allocator;
 
+/// Whether a field's one float or four, from its size.
+const Kind = enum {
+    float,
+    /// A `Vector4`, its w scaling the rest for colour grading. Doubles from UE5
+    vec4,
+    /// A `Vector`. Doubles from UE5
+    vec3,
+    /// A `LinearColor`, always floats
+    color,
+};
+
 /// A post-process setting the player can override.
 const Item = struct {
-    /// `FPostProcessSettings`' field, then an older name for it
-    field: []const u8,
-    old: []const u8 = "",
+    /// What game plugins call it, through the service's `setLook`.
+    id: []const u8,
+    /// `FPostProcessSettings`' fields it could be, the first this Unreal has wins.
+    fields: []const []const u8,
     label: [:0]const u8,
     group: []const u8,
-    kind: enum { float, vec4 } = .float,
     min: f32,
     max: f32,
     /// What it starts at once overridden, near the engine's own
@@ -34,22 +45,22 @@ const Item = struct {
 };
 
 const items = [_]Item{
-    .{ .field = "AutoExposureBias", .label = "Exposure", .group = "Exposure", .min = -6, .max = 6, .start = 0, .format = "%.2f EV" },
-    .{ .field = "WhiteTemp", .label = "Temperature", .group = "White balance", .min = 1500, .max = 15000, .start = 6500, .format = "%.0f K" },
-    .{ .field = "WhiteTint", .label = "Tint", .group = "White balance", .min = -1, .max = 1, .start = 0 },
-    .{ .field = "ColorSaturation", .label = "Saturation", .group = "Colour", .kind = .vec4, .min = 0, .max = 2, .start = 1 },
-    .{ .field = "ColorContrast", .label = "Contrast", .group = "Colour", .kind = .vec4, .min = 0, .max = 2, .start = 1 },
-    .{ .field = "ColorGamma", .label = "Gamma", .group = "Colour", .kind = .vec4, .min = 0.2, .max = 2, .start = 1 },
-    .{ .field = "ColorGain", .label = "Gain", .group = "Colour", .kind = .vec4, .min = 0, .max = 2, .start = 1 },
-    .{ .field = "VignetteIntensity", .label = "Vignette", .group = "Effects", .min = 0, .max = 1, .start = 0.4 },
-    .{ .field = "BloomIntensity", .label = "Bloom", .group = "Effects", .min = 0, .max = 8, .start = 0.675 },
-    .{ .field = "FilmGrainIntensity", .old = "GrainIntensity", .label = "Film grain", .group = "Effects", .min = 0, .max = 1, .start = 0 },
-    .{ .field = "SceneFringeIntensity", .label = "Chromatic aberration", .group = "Effects", .min = 0, .max = 5, .start = 0 },
+    .{ .id = "exposure", .fields = &.{"AutoExposureBias"}, .label = "Exposure", .group = "Exposure", .min = -6, .max = 6, .start = 0, .format = "%.2f EV" },
+    .{ .id = "temperature", .fields = &.{"WhiteTemp"}, .label = "Temperature", .group = "White balance", .min = 1500, .max = 15000, .start = 6500, .format = "%.0f K" },
+    .{ .id = "tint", .fields = &.{"WhiteTint"}, .label = "Tint", .group = "White balance", .min = -1, .max = 1, .start = 0 },
+    .{ .id = "saturation", .fields = &.{"ColorSaturation"}, .label = "Saturation", .group = "Colour", .min = 0, .max = 2, .start = 1 },
+    .{ .id = "contrast", .fields = &.{"ColorContrast"}, .label = "Contrast", .group = "Colour", .min = 0, .max = 2, .start = 1 },
+    .{ .id = "gamma", .fields = &.{"ColorGamma"}, .label = "Gamma", .group = "Colour", .min = 0.2, .max = 2, .start = 1 },
+    .{ .id = "gain", .fields = &.{"ColorGain"}, .label = "Gain", .group = "Colour", .min = 0, .max = 2, .start = 1 },
+    .{ .id = "vignette", .fields = &.{"VignetteIntensity"}, .label = "Vignette", .group = "Effects", .min = 0, .max = 1, .start = 0.4 },
+    .{ .id = "bloom", .fields = &.{"BloomIntensity"}, .label = "Bloom", .group = "Effects", .min = 0, .max = 8, .start = 0.675 },
+    .{ .id = "grain", .fields = &.{ "FilmGrainIntensity", "GrainIntensity" }, .label = "Film grain", .group = "Effects", .min = 0, .max = 1, .start = 0 },
+    .{ .id = "chromatic_aberration", .fields = &.{"SceneFringeIntensity"}, .label = "Chromatic aberration", .group = "Effects", .min = 0, .max = 5, .start = 0 },
     // Off once ticked, since it's mostly there to be turned off
-    .{ .field = "MotionBlurAmount", .label = "Motion blur", .group = "Effects", .min = 0, .max = 1, .start = 0 },
-    .{ .field = "DepthOfFieldFocalDistance", .label = "Focus distance", .group = "Depth of field", .min = 1, .max = 100_000, .start = 1000, .format = "%.0f cm", .logarithmic = true },
-    .{ .field = "DepthOfFieldFstop", .label = "Aperture", .group = "Depth of field", .min = 0.7, .max = 32, .start = 4, .format = "f/%.1f", .logarithmic = true },
-    .{ .field = "DepthOfFieldSensorWidth", .label = "Sensor width", .group = "Depth of field", .min = 5, .max = 100, .start = 24.576, .format = "%.1f mm" },
+    .{ .id = "motion_blur", .fields = &.{"MotionBlurAmount"}, .label = "Motion blur", .group = "Effects", .min = 0, .max = 1, .start = 0 },
+    .{ .id = "focus_distance", .fields = &.{"DepthOfFieldFocalDistance"}, .label = "Focus distance", .group = "Depth of field", .min = 1, .max = 100_000, .start = 1000, .format = "%.0f cm", .logarithmic = true },
+    .{ .id = "aperture", .fields = &.{"DepthOfFieldFstop"}, .label = "Aperture", .group = "Depth of field", .min = 0.7, .max = 32, .start = 4, .format = "f/%.1f", .logarithmic = true },
+    .{ .id = "sensor_width", .fields = &.{"DepthOfFieldSensorWidth"}, .label = "Sensor width", .group = "Depth of field", .min = 5, .max = 100, .start = 24.576, .format = "%.1f mm" },
 };
 
 /// What turns depth of field off, each at 0: cinematic's focus distance, then Gaussian's blur sizes
@@ -63,7 +74,7 @@ const dof_quality = "r.DepthOfFieldQuality";
 const dof_quality_default = 2;
 
 /// Where an item's value and its `bOverride_` bit are in `FPostProcessSettings`.
-const Field = struct { at: usize, bit: Unreal.Bit };
+const Field = struct { at: usize, bit: Unreal.Bit, kind: Kind = .float };
 
 const Offsets = struct {
     /// `PlayerCameraManager.ViewTarget.POV`, the view being made while our modifier runs
@@ -76,6 +87,8 @@ const Offsets = struct {
     post: ?usize = null,
     weight: usize = 0,
     settings: usize = 0,
+    /// `FPostProcessSettings` itself, for `setLook`
+    settings_struct: usize = 0,
     fields: [items.len]?Field = @splat(null),
     no_dof: [dof_off.len]?Field = @splat(null),
     /// `PlayerController.MyHUD` and `HUD.bShowHUD`
@@ -109,6 +122,19 @@ const Offsets = struct {
 };
 
 /// What the player's picked, from the render thread for the game thread.
+/// Rows of any other `FPostProcessSettings` field, for ones Look doesn't have, or that a game renders
+/// from instead.
+const max_others = 8;
+
+/// One of `Photo.all_fields`, and what it's set to.
+const Other = struct { field: u16, value: [4]f32 };
+
+/// A field set along with a Look setting, for games that need it, like one that turns an effect on.
+const Need = struct { field: Field, value: f32 };
+
+/// A field of `FPostProcessSettings` Look can set, by name.
+const Named = struct { name: [:0]const u8, field: Field };
+
 const Want = struct {
     ortho: bool = false,
     /// Centimetres across
@@ -116,6 +142,8 @@ const Want = struct {
     /// Centimetres, or 0 for the game's
     near_clip: f32 = 0,
     look: [items.len]?f32 = @splat(null),
+    others: [max_others]Other = undefined,
+    other_count: u8 = 0,
     /// Over the game's depth of field and any ticked above
     no_dof: bool = false,
     clean: bool = false,
@@ -146,6 +174,12 @@ pub const Photo = struct {
     look_info: sdk.slots.PhotoPart = .{ .info = .{ .id = "look", .kind = "camera", .title = "Look", .presentation = .foldout, .open = true, .order = 400 } },
     clean_part: sdk.slots.PhotoPart = .{ .info = .{ .id = "clean_shot", .order = 450 } },
     contributions: std.ArrayList(W.Contribution) = .empty,
+    /// Every field of `FPostProcessSettings` that's a float or four, for Other. Set once in `start`
+    all_fields: std.ArrayList(Named) = .empty,
+    /// Game thread, and under `lock` as it's set: what each Look setting needs along with it
+    needs: [items.len]?Need = @splat(null),
+    /// Render thread: Other's filter
+    other_filter: [64]u8 = @splat(0),
     // Game thread only from here down
     hiding: bool = false,
     hidden: std.ArrayList(Hidden) = .empty,
@@ -164,6 +198,7 @@ pub const Photo = struct {
         self.loop = loop;
         self.camera = camera;
         self.off = find(world.ue, camera);
+        if (self.off.look()) self.listFields(world.ue);
         if (self.off.lens()) loop.watch(camera.off.modify, self, onModify);
         if (self.off.look()) loop.watch(self.off.post.?, self, onPostProcess);
         if (self.off.lens()) self.contribute("photo.inspector", &self.lens_part, drawLens);
@@ -191,6 +226,8 @@ pub const Photo = struct {
 
     pub fn deinit(self: *Photo) void {
         self.hidden.deinit(gpa);
+        for (self.all_fields.items) |n| gpa.free(n.name);
+        self.all_fields.deinit(gpa);
     }
 
     fn wanted(self: *Photo) Want {
@@ -222,7 +259,8 @@ pub const Photo = struct {
                 o.post = post;
                 o.weight = weight;
                 o.settings = at;
-                for (items, &o.fields) |item, *field| field.* = fieldOf(ue, settings, item.field) orelse if (item.old.len > 0) fieldOf(ue, settings, item.old) else null;
+                o.settings_struct = settings;
+                for (items, &o.fields) |item, *field| field.* = fieldIn(ue, settings, item);
                 for (dof_off, &o.no_dof) |name, *field| field.* = fieldOf(ue, settings, name);
             };
         };
@@ -245,11 +283,77 @@ pub const Photo = struct {
         return o;
     }
 
+    fn fieldIn(ue: *const Unreal, settings: usize, item: Item) ?Field {
+        for (item.fields) |name| if (fieldOf(ue, settings, name)) |f| return f;
+        return null;
+    }
+
+    /// A float, `Vector4`, `Vector` or `LinearColor`, with its `bOverride_` bit.
     fn fieldOf(ue: *const Unreal, settings: usize, name: []const u8) ?Field {
-        const at = ue.offsetOf(settings, name) orelse return null;
+        const field = ue.fieldNamed(settings, name) orelse return null;
+        const p = ue.property(field) orelse return null;
+        if (p.offset < 0) return null;
+        var type_buf: [64]u8 = undefined;
+        const type_name = if (p.type) |t| ue.nameOf(t, &type_buf) orelse "" else "";
+        const kind: Kind = if (type_name.len == 0) switch (p.size) {
+            4 => .float,
+            else => return null,
+        } else if (std.mem.eql(u8, type_name, "LinearColor"))
+            .color
+        else if (std.mem.startsWith(u8, type_name, "Vector4"))
+            .vec4
+        else if (std.mem.eql(u8, type_name, "Vector") or std.mem.eql(u8, type_name, "Vector3f") or std.mem.eql(u8, type_name, "Vector3d"))
+            .vec3
+        else
+            return null;
         var buf: [96]u8 = undefined;
         const flag = std.fmt.bufPrint(&buf, "bOverride_{s}", .{name}) catch return null;
-        return .{ .at = at, .bit = ue.bitOf(settings, flag) orelse return null };
+        return .{ .at = @intCast(p.offset), .bit = ue.bitOf(settings, flag) orelse return null, .kind = kind };
+    }
+
+    /// While Look's `id` is ticked, `field` is set to `value` too, or nothing for an empty `field`.
+    /// Game thread.
+    pub fn setLookNeeds(self: *Photo, id: []const u8, field: []const u8, value: f32) error{ NoSetting, NoField }!void {
+        const i = indexOf(id) orelse return error.NoSetting;
+        const f = if (field.len == 0) null else fieldOf(self.world.ue, self.off.settings_struct, field) orelse return error.NoField;
+        self.lock.lock();
+        defer self.lock.unlock();
+        self.needs[i] = if (f) |x| .{ .field = x, .value = value } else null;
+    }
+
+    fn indexOf(id: []const u8) ?usize {
+        for (items, 0..) |item, i| if (std.mem.eql(u8, item.id, id)) return i;
+        return null;
+    }
+
+    /// Every field Other can set, by name.
+    fn listFields(self: *Photo, ue: *const Unreal) void {
+        var buf: [256]u8 = undefined;
+        var field = ue.firstField(self.off.settings_struct);
+        var n: usize = 0;
+        while (field) |f| : (field = ue.nextField(f)) {
+            n += 1;
+            if (n > 2048 or self.all_fields.items.len == std.math.maxInt(u16)) break;
+            const name = ue.fieldName(f, &buf) orelse continue;
+            if (std.mem.startsWith(u8, name, "bOverride_")) continue;
+            const found = fieldOf(ue, self.off.settings_struct, name) orelse continue;
+            const owned = gpa.dupeSentinel(u8, name, 0) catch break;
+            self.all_fields.append(gpa, .{ .name = owned, .field = found }) catch {
+                gpa.free(owned);
+                break;
+            };
+        }
+    }
+
+    /// Look's `id` from the struct's `field` instead, or hidden for an empty one. For game plugins
+    /// whose renderer goes by other fields. Game thread, where its post-process is applied.
+    pub fn setLook(self: *Photo, id: []const u8, field: []const u8) error{ NoSetting, NoField }!void {
+        const i = indexOf(id) orelse return error.NoSetting;
+        const f = if (field.len == 0) null else fieldOf(self.world.ue, self.off.settings_struct, field) orelse return error.NoField;
+        self.lock.lock();
+        defer self.lock.unlock();
+        self.off.fields[i] = f;
+        if (f == null) self.want.look[i] = null;
     }
 
     // On the game thread, from the hook
@@ -273,7 +377,18 @@ pub const Photo = struct {
         const self: *Photo = @ptrCast(@alignCast(context));
         if (modifier == 0 or modifier != self.camera.modifier) return;
         const want = self.wanted();
-        applyLook(@intFromPtr(params orelse return), &self.off, &want.look, want.no_dof, self.world.ue.layout.doubles);
+        const p = @intFromPtr(params orelse return);
+        const doubles = self.world.ue.layout.doubles;
+        applyLook(p, &self.off, &want.look, want.no_dof, doubles);
+        for (want.look, self.needs) |value, need| {
+            const n = need orelse continue;
+            if (value == null) continue;
+            writeField(p + self.off.settings, n.field, n.value, doubles);
+            writeRaw(f32, p + self.off.weight, 1);
+        }
+        for (want.others[0..want.other_count]) |o| {
+            applyField(p, &self.off, self.all_fields.items[o.field].field, o.value, doubles);
+        }
     }
 
     /// Game thread, once a tick: depth of field's quality, and hides or puts back the HUD and widgets.
@@ -449,15 +564,80 @@ pub const Photo = struct {
             off.end();
             any = any or on;
         }
+        if (self.all_fields.items.len > 0) {
+            ui.separatorText("Other");
+            self.drawOthers();
+            any = any or self.want.other_count > 0;
+        }
         {
             const nothing = ui.disabled(!any);
             defer nothing.end();
             if (ui.button("Back to the game's look")) {
                 self.want.look = @splat(null);
                 self.want.no_dof = false;
+                self.want.other_count = 0;
             }
         }
         ui.textDisabled("Ticked ones go over the game's. Ctrl-click a slider to type.", .{});
+    }
+
+    /// Any other field, a row each, under `lock`.
+    fn drawOthers(self: *Photo) void {
+        const w = &self.want;
+        var remove: ?usize = null;
+        for (w.others[0..w.other_count], 0..) |*o, k| {
+            const scope = ui.id(@as(i32, @intCast(1000 + k)));
+            defer scope.end();
+            if (ui.smallButton("x")) remove = k;
+            ui.tooltip("Back to the game's", .{});
+            ui.sameLine();
+            const named = self.all_fields.items[o.field];
+            switch (named.field.kind) {
+                .float => {
+                    ui.setNextItemWidth(180);
+                    _ = ui.drag(named.name, &o.value[0], 0.01);
+                },
+                .vec3 => {
+                    ui.setNextItemWidth(240);
+                    _ = ui.drag(named.name, @as(*sdk.math.Vec3, @ptrCast(&o.value)), 0.01);
+                },
+                .vec4 => {
+                    ui.setNextItemWidth(240);
+                    _ = ui.drag(named.name, @as(*sdk.math.Vec4, @ptrCast(&o.value)), 0.01);
+                },
+                .color => {
+                    ui.setNextItemWidth(240);
+                    _ = ui.colorEdit(named.name, &o.value);
+                },
+            }
+        }
+        if (remove) |k| {
+            std.mem.copyForwards(Other, w.others[k .. w.other_count - 1], w.others[k + 1 .. w.other_count]);
+            w.other_count -= 1;
+        }
+        {
+            const full = ui.disabled(w.other_count == max_others);
+            defer full.end();
+            if (ui.button("Add a setting...")) ui.openPopup("other_fields");
+            ui.tooltip("Any of the game's post-process settings, for ones Look hasn't got, or that the game goes by instead. Drag or double-click to type.", .{});
+        }
+        const pop = ui.popup("other_fields") orelse return;
+        defer pop.end();
+        if (ui.isWindowAppearing()) self.other_filter = @splat(0);
+        ui.setNextItemWidth(260);
+        _ = ui.inputTextHint("##filter", "Filter by name", &self.other_filter);
+        const text = std.mem.trim(u8, std.mem.sliceTo(&self.other_filter, 0), " ");
+        const list = ui.child("fields", .{ 260, 300 }, .{}) orelse return;
+        defer list.end();
+        for (self.all_fields.items, 0..) |n, i| {
+            if (text.len > 0 and std.ascii.findIgnoreCase(n.name, text) == null) continue;
+            if (!ui.selectable(n.name, false)) continue;
+            // Starts at 1s, on for most intensities, neutral for most scales and white for colours
+            w.others[w.other_count] = .{ .field = @intCast(i), .value = @splat(1) };
+            w.other_count += 1;
+            ui.closePopup();
+            break;
+        }
     }
 
     fn drawClean(self: *Photo, _: W.Slot.Target) void {
@@ -477,15 +657,10 @@ pub const Photo = struct {
 fn applyLook(p: usize, off: *const Offsets, look: []const ?f32, no_dof: bool, doubles: bool) void {
     const settings = p + off.settings;
     var any = false;
-    for (items, off.fields, look) |item, field, value| {
+    for (off.fields, look) |field, value| {
         const f = field orelse continue;
         const v = value orelse continue;
-        switch (item.kind) {
-            .float => writeRaw(f32, settings + f.at, v),
-            // All of it, its w, which the colour channels go by
-            .vec4 => if (doubles) writeRaw([4]f64, settings + f.at, .{ 1, 1, 1, v }) else writeRaw([4]f32, settings + f.at, .{ 1, 1, 1, v }),
-        }
-        override(settings, f);
+        writeField(settings, f, v, doubles);
         any = true;
     }
     // After, so it's over a ticked focus distance
@@ -496,6 +671,34 @@ fn applyLook(p: usize, off: *const Offsets, look: []const ?f32, no_dof: bool, do
         any = true;
     };
     if (any) writeRaw(f32, p + off.weight, 1);
+}
+
+/// One more field into the same params, at full weight, all of its parts given.
+fn applyField(p: usize, off: *const Offsets, f: Field, v: [4]f32, doubles: bool) void {
+    writeParts(p + off.settings, f, v, doubles);
+    writeRaw(f32, p + off.weight, 1);
+}
+
+/// A Look setting's one value. A `Vector4`'s w, which the colour channels go by, and the rest
+/// all of it.
+fn writeField(settings: usize, f: Field, v: f32, doubles: bool) void {
+    writeParts(settings, f, switch (f.kind) {
+        .vec4 => .{ 1, 1, 1, v },
+        .color => .{ v, v, v, 1 },
+        .float, .vec3 => @splat(v),
+    }, doubles);
+}
+
+/// Its parts and its override.
+fn writeParts(settings: usize, f: Field, v: [4]f32, doubles: bool) void {
+    const at = settings + f.at;
+    switch (f.kind) {
+        .float => writeRaw(f32, at, v[0]),
+        .color => writeRaw([4]f32, at, v),
+        .vec4 => if (doubles) writeRaw([4]f64, at, .{ v[0], v[1], v[2], v[3] }) else writeRaw([4]f32, at, v),
+        .vec3 => if (doubles) writeRaw([3]f64, at, .{ v[0], v[1], v[2] }) else writeRaw([3]f32, at, v[0..3].*),
+    }
+    override(settings, f);
 }
 
 fn override(settings: usize, f: Field) void {
@@ -522,7 +725,7 @@ test "ticked look settings go in with their overrides, at full weight" {
     var params: [64]u8 align(16) = @splat(0);
     var off: Offsets = .{ .post = 1, .weight = 0, .settings = 8 };
     off.fields[0] = .{ .at = 8, .bit = .{ .offset = 0, .mask = 0x4 } };
-    off.fields[3] = .{ .at = 16, .bit = .{ .offset = 1, .mask = 0x1 } };
+    off.fields[3] = .{ .at = 16, .bit = .{ .offset = 1, .mask = 0x1 }, .kind = .vec4 };
     var look: [items.len]?f32 = @splat(null);
     const p = @intFromPtr(&params);
 

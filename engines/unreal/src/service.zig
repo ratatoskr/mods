@@ -11,6 +11,7 @@ const Unreal = @import("ue/Unreal.zig");
 const objects_ = @import("ue/objects.zig");
 const Loop = @import("loop.zig").Loop;
 const explorer = @import("explorer.zig");
+const Photo = @import("photo.zig").Photo;
 
 const object = objects_.object;
 const Value = schema.UnrealValue;
@@ -25,12 +26,14 @@ const max_fields = 4096;
 pub const Service = struct {
     ue: *const Unreal = undefined,
     loop: *Loop = undefined,
+    photo: *Photo = undefined,
     /// Once `ue` is found and the game thread's known.
     ready: sdk.atomic.Value(bool) = .init(false),
 
-    pub fn start(self: *Service, ue: *const Unreal, loop: *Loop) void {
+    pub fn start(self: *Service, ue: *const Unreal, loop: *Loop, photo: *Photo) void {
         self.ue = ue;
         self.loop = loop;
+        self.photo = photo;
         self.ready.store(true, .release);
     }
 
@@ -206,6 +209,22 @@ pub const Service = struct {
 
     pub fn setRotation(self: *Service, actor: usize, to: generated.Wraith.Vec3) Error!void {
         return self.setVector(actor, "K2_SetActorRotation", "NewRotation", "bTeleportPhysics", to);
+    }
+
+    pub fn setLook(self: *Service, setting: []const u8, field: []const u8) Error!void {
+        _ = try self.check();
+        self.photo.setLook(setting, field) catch |err| return switch (err) {
+            error.NoSetting => fail(error.NotFound, "Look has no {s}", .{setting}),
+            error.NoField => fail(error.NotFound, "PostProcessSettings has no {s} that's a float or a Vector4", .{field}),
+        };
+    }
+
+    pub fn lookNeeds(self: *Service, setting: []const u8, field: []const u8, value: f64) Error!void {
+        _ = try self.check();
+        self.photo.setLookNeeds(setting, field, @floatCast(value)) catch |err| return switch (err) {
+            error.NoSetting => fail(error.NotFound, "Look has no {s}", .{setting}),
+            error.NoField => fail(error.NotFound, "PostProcessSettings has no {s} that's a float or a Vector4", .{field}),
+        };
     }
 
     fn vector(self: *Service, actor: usize, function: []const u8) Error!generated.Wraith.Vec3 {

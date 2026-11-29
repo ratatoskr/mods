@@ -52,18 +52,31 @@ pub const Speed = struct {
         self.ours.store(@bitCast(@as(f64, 1)), .release);
         self.unkeep(world);
         defer self.settings = 0;
-        if (self.settings == 0 or world.settings() != self.settings) return;
+        if (self.settings == 0) return;
+        if (world.settings() != self.settings) return log.debug("The world's changed since the game's speed was set, so there's nothing to put back", .{});
         const mem = world.ue.mem;
         if (self.written != null) mem.setLive(f32, self.settings + world.off.time_dilation, self.game);
-        if (self.paused_with != 0 and mem.live(usize, self.settings + world.off.pauser) == self.paused_with) {
-            mem.setLive(usize, self.settings + world.off.pauser, 0);
-        }
+        self.unpause();
+    }
+
+    /// Takes our pause off, if it's still ours.
+    fn unpause(self: *Speed) void {
+        const world = self.world orelse return;
+        if (self.paused_with == 0 or self.settings == 0) return;
+        defer self.paused_with = 0;
+        const at = self.settings + world.off.pauser;
+        // Read checked, since this can be off the game thread with the world gone
+        if (world.ue.mem.read(usize, at) != self.paused_with) return;
+        _ = world.ue.mem.write(usize, at, 0);
     }
 
     /// Once nothing ticks. The game's own is only put back by `leave`, on the game thread.
     pub fn stop(self: *Speed) void {
         self.ours.store(@bitCast(@as(f64, 1)), .release);
-        if (self.settings != 0 or self.kept != 0) log.warn("The game thread didn't come round, so the game's speed is left as it was", .{});
+        if (self.settings == 0 and self.kept == 0) return;
+        // A paused game can't be unpaused from inside, so ours comes off whatever thread this is
+        self.unpause();
+        log.warn("The game thread didn't come round, so the game's speed is left as it was, though not paused", .{});
     }
 
     /// From Wraith on any thread, as the lease on the game's speed comes or goes. Without it, the

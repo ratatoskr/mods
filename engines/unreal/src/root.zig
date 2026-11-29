@@ -205,7 +205,8 @@ pub const Plugin = struct {
             self.meshes = m;
             const meshes = &self.meshes.?;
             meshes.watchLimit();
-            self.loop.watch(m.off.post_evaluate, meshes, Meshes.onPostEvaluate);
+            if (m.off.post_evaluate) |f| self.loop.watch(f, meshes, Meshes.onPostEvaluate);
+            meshes.startNative() catch |err| log.warn("Couldn't hook PostEvaluateAnimation, so no posing: {t}", .{err});
             self.camera.late = .{ .context = meshes, .func = Meshes.lateCallback };
             if (Posing.find(ue, &self.loop, meshes, world, &missing)) |found| {
                 if (found) |p| {
@@ -221,7 +222,7 @@ pub const Plugin = struct {
             self.explorer_on = true;
         } else |err| log.warn("No Unreal tab in the Workbench: {t}", .{err});
         try self.loop.start(pe, .{ .context = self, .func = tick });
-        self.service.start(ue, &self.loop);
+        self.service.start(ue, &self.loop, &self.photo);
 
         // Gives the game a bit to load more of its classes
         try io.sleep(.fromSeconds(10), .awake);
@@ -309,6 +310,7 @@ test {
     _ = Mem;
     _ = @import("ue/names.zig");
     _ = @import("ue/objects.zig");
+    _ = @import("ue/post_evaluate.zig");
     _ = process_event;
     _ = @import("loop.zig");
     _ = @import("speed.zig");

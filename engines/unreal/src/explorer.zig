@@ -12,6 +12,7 @@ const std = @import("std");
 const sdk = @import("wraith_sdk");
 
 const Unreal = @import("ue/Unreal.zig");
+const P = @import("ue/Mem.zig").ptr_size;
 const TArray = Unreal.TArray;
 const World = @import("ue/World.zig");
 const objects_ = @import("ue/objects.zig");
@@ -162,6 +163,8 @@ pub const Func = struct {
     class: []const u8,
     params: u32,
     static: bool,
+    /// Its params as `Name: Type`, the return value among them, in Classes only.
+    signature: []const u8 = "",
 };
 
 pub const Details = struct {
@@ -999,12 +1002,12 @@ pub const Explorer = struct {
         }
         d.sections = sections.items;
         d.props = r.props.items;
-        d.functions = self.functionsOf(a, class, true);
+        d.functions = self.functionsOf(a, class, true, false);
         return d;
     }
 
-    /// Its functions, and its supers' too if `inherited`.
-    fn functionsOf(self: *Explorer, a: std.mem.Allocator, class: usize, inherited: bool) []const Func {
+    /// Its functions, and its supers' too if `inherited`, with their params' text if `signatures`.
+    fn functionsOf(self: *Explorer, a: std.mem.Allocator, class: usize, inherited: bool, signatures: bool) []const Func {
         const ue = self.ue;
         var out: std.ArrayList(Func) = .empty;
         var buf: [256]u8 = undefined;
@@ -1031,11 +1034,46 @@ pub const Explorer = struct {
                     .class = class_name,
                     .params = @intCast(@max(ue.structSize(f) orelse 0, 0)),
                     .static = flags & 0x2000 != 0,
+                    .signature = if (signatures) self.signatureOf(a, f) else "",
                 }) catch break;
             }
             if (!inherited) break;
         }
         return out.items;
+    }
+
+    /// A function's params, `Name: Type`, joined, from its fields.
+    fn signatureOf(self: *Explorer, a: std.mem.Allocator, function: usize) []const u8 {
+        const ue = self.ue;
+        var out: std.Io.Writer.Allocating = .init(a);
+        var buf: [256]u8 = undefined;
+        var kind_buf: [128]u8 = undefined;
+        var field = ue.firstField(function);
+        var n: usize = 0;
+        var wrote = false;
+        while (field) |f| : (field = ue.nextField(f)) {
+            n += 1;
+            if (n > 64) break;
+            const kind = ue.fieldKind(f, &kind_buf) orelse continue;
+            if (!std.mem.endsWith(u8, kind, "Property")) continue;
+            const p = ue.property(f) orelse continue;
+            if (wrote) out.writer.writeAll(", ") catch break;
+            wrote = true;
+            out.writer.print("{s}: ", .{ue.fieldName(f, &buf) orelse "?"}) catch break;
+            out.writer.writeAll(self.typeName(f, kind, p, &buf)) catch break;
+        }
+        return out.written();
+    }
+
+    /// What a property holds: its struct, class or enum's name, else its kind. An `EnumProperty`'s
+    /// enum comes after its underlying number property.
+    fn typeName(self: *Explorer, field: usize, kind: []const u8, p: Unreal.Property, buf: []u8) []const u8 {
+        const ue = self.ue;
+        const t = if (std.mem.eql(u8, kind, "EnumProperty")) blk: {
+            const e = ue.mem.ptr(field + ue.layout.property_end + P) orelse break :blk null;
+            break :blk if (ue.objects.isObject(e)) e else null;
+        } else p.type;
+        return if (t) |o| ue.nameOf(o, buf) orelse kind else kind;
     }
 
     fn readClass(self: *Explorer, a: std.mem.Allocator, class: usize) ClassDetails {
@@ -1047,8 +1085,13 @@ pub const Explorer = struct {
             .name = a.dupe(u8, ue.nameOf(class, &buf) orelse "?") catch "?",
             .path = a.dupe(u8, ue.pathOf(class, &buf) orelse "") catch "",
             .sort = if (ue.classOf(class)) |meta| self.sortOf(meta) else .other,
-            .size = ue.structSize(class) orelse 0,
         };
+        // Enums aren't structs, so they've no size or supers
+        if (d.sort == .enumeration) {
+            d.fields = self.enumFields(a, class);
+            return d;
+        }
+        d.size = ue.structSize(class) orelse 0;
         var supers: std.ArrayList(ClassEntry) = .empty;
         var at = ue.superOf(class);
         var depth: usize = 0;
@@ -1058,10 +1101,6 @@ pub const Explorer = struct {
             supers.append(a, .{ .class = s, .name = a.dupe(u8, ue.nameOf(s, &buf) orelse "?") catch "?", .sort = d.sort }) catch break;
         }
         d.supers = supers.items;
-        if (d.sort == .enumeration) {
-            d.fields = self.enumFields(a, class);
-            return d;
-        }
         var fields: std.ArrayList(Field) = .empty;
         var kind_buf: [128]u8 = undefined;
         var field = ue.firstField(class);
@@ -1072,16 +1111,17 @@ pub const Explorer = struct {
             const kind = ue.fieldKind(f, &kind_buf) orelse continue;
             if (!std.mem.endsWith(u8, kind, "Property")) continue;
             const p = ue.property(f) orelse continue;
-            const type_name = if (p.type) |t| ue.nameOf(t, &buf) orelse kind else kind;
+            var type_buf: [256]u8 = undefined;
+            const type_name = self.typeName(f, kind, p, &type_buf);
             fields.append(a, .{
                 .name = a.dupe(u8, ue.fieldName(f, &buf) orelse "?") catch "?",
-                .type = a.dupe(u8, type_name) catch "",
+                .type = (if (p.count > 1) std.fmt.allocPrint(a, "{s}[{d}]", .{ type_name, p.count }) else a.dupe(u8, type_name)) catch "",
                 .offset = p.offset,
                 .size = p.size * @max(p.count, 1),
             }) catch break;
         }
         d.fields = fields.items;
-        if (d.sort == .class) d.functions = self.functionsOf(a, class, false);
+        if (d.sort == .class) d.functions = self.functionsOf(a, class, false, true);
         return d;
     }
 
@@ -1589,7 +1629,7 @@ pub const Explorer = struct {
                 }
             }
             if (shown == 0) ui.textDisabled("Nothing's called that.", .{});
-            self.classCommands();
+            self.classCommands(list);
         }
     }
 
@@ -1600,9 +1640,10 @@ pub const Explorer = struct {
         const d = reading.value;
         if (d.class != self.picked_class) return ui.textDisabled("Asking Unreal...", .{});
         if (d.name.len == 0) return ui.textDisabled("It's gone.", .{});
+        classDetailCommands(d);
         ui.text("{s}", .{d.name});
         ui.sameLine();
-        ui.textDisabled("{s}, {d} bytes", .{ sortLabel(d.sort), d.size });
+        if (d.sort == .enumeration) ui.textDisabled("enum", .{}) else ui.textDisabled("{s}, {d} bytes", .{ sortLabel(d.sort), d.size });
         if (ui.isItemHovered()) ui.tooltip("{s}", .{d.path});
         for (d.supers) |s| {
             ui.sameLine();
@@ -1650,21 +1691,42 @@ pub const Explorer = struct {
         if (d.functions.len > 0 and ui.collapsingHeader(ui.format("Functions ({d})###functions", .{d.functions.len}), true)) {
             if (ui.table("functions", 2, .{ .borders = true, .resizable = true })) |table| {
                 defer table.end();
-                ui.tableColumnWith("Name", .{ .stretch = true, .width = 3 });
-                ui.tableColumnWith("Params", .{ .stretch = true, .width = 1 });
+                ui.tableColumnWith("Name", .{ .stretch = true, .width = 2 });
+                ui.tableColumnWith("Params", .{ .stretch = true, .width = 3 });
                 ui.tableHeaders();
                 for (d.functions) |f| {
                     ui.tableNextRow();
                     _ = ui.tableNextColumn();
                     ui.text("{s}{s}", .{ f.name, if (f.static) " (static)" else "" });
                     _ = ui.tableNextColumn();
-                    if (f.params == 0) ui.textDisabled("none", .{}) else ui.textDisabled("{d} bytes", .{f.params});
+                    if (f.signature.len > 0) ui.textDisabled("{s}", .{f.signature}) else if (f.params == 0) ui.textDisabled("none", .{}) else ui.textDisabled("{d} bytes", .{f.params});
                 }
             }
         }
     }
 
-    fn classCommands(self: *Explorer) void {
+    /// The class shown, for its pane's menu and keys.
+    fn classDetailCommands(d: *const ClassDetails) void {
+        var menu = ui.commands("class", .{});
+        defer menu.end();
+        if (menu.item(.{ .label = "Copy", .chord = ui.copy_chord, .tooltip = "All of it, one a line: its supers, then its properties' offsets, types and sizes, then its functions and their params" })) copyClass(d);
+        if (menu.item(.{ .label = "Copy name" })) ui.setClipboard(ui.format("{s}", .{d.name}));
+        if (menu.item(.{ .label = "Copy path", .tooltip = "Like /Script/Engine.Actor" })) ui.setClipboard(ui.format("{s}", .{d.path}));
+    }
+
+    fn copyClass(d: *const ClassDetails) void {
+        var clip: ui.Clip = .{};
+        // Enums have no size or supers
+        if (d.sort == .enumeration) clip.line("enum {s}", .{d.path}) else clip.line("{s} {s} // {d} bytes", .{ sortLabel(d.sort), d.path, d.size });
+        if (d.sort != .enumeration) for (d.supers) |s| clip.line("  : {s}", .{s.name});
+        for (d.fields) |f| {
+            if (d.sort == .enumeration) clip.line("    {s} = {d}", .{ f.name, f.offset }) else clip.line("    0x{x:0>4} {s} {s} // {d}", .{ @as(u32, @bitCast(f.offset)), f.type, f.name, f.size });
+        }
+        for (d.functions) |f| clip.line("    fn {s}({s}){s}", .{ f.name, f.signature, if (f.static) " static" else "" });
+        clip.copy();
+    }
+
+    fn classCommands(self: *Explorer, list: []const ClassEntry) void {
         var menu = ui.commands("classes", .{});
         defer menu.end();
         const any = self.picked_class != 0;
@@ -1672,11 +1734,12 @@ pub const Explorer = struct {
             self.actions.push(.{ .find_instance = self.picked_class });
             if (self.scene_panel) |p| p.focus();
         }
+        // `list` is what the caller's reading, since reading it again here would wait on itself
         if (menu.item(.{ .label = "Copy name", .chord = ui.copy_chord, .enabled = any })) {
-            if (self.classes.read()) |r| {
-                defer r.end();
-                for (r.value.entries) |e| if (e.class == self.picked_class) ui.setClipboard(ui.format("{s}", .{e.name}));
-            }
+            for (list) |e| if (e.class == self.picked_class) {
+                ui.setClipboard(ui.format("{s}", .{e.name}));
+                break;
+            };
         }
         menu.separator();
         if (menu.item(.{ .label = "Refresh", .tooltip = "Asks Unreal again now" })) self.actions.push(.refresh);

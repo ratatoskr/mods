@@ -1,12 +1,15 @@
 //! Every skeletal mesh the game's animating, where it is, and which are nearest the camera. An
 //! animated mesh's main anim instance gets `BlueprintPostEvaluateAnimation` through `ProcessEvent`
 //! each time it's animated, so that's where meshes are noted, and where others, like posing, hear
-//! about them. Also learns where meshes keep their bones as drawn, from the nearest.
+//! about them. Unreals before that event, like 4.18, hook the native `PostEvaluateAnimation` it
+//! comes from instead. Also learns where meshes keep their bones as drawn, from the nearest.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
 
 const Unreal = @import("ue/Unreal.zig");
+const post_evaluate = @import("ue/post_evaluate.zig");
+const PostEvaluateFn = post_evaluate.PostEvaluateFn;
 const Bones = @import("ue/Bones.zig").Bones;
 const Loop = @import("loop.zig").Loop;
 const Camera = @import("camera.zig").Camera;
@@ -37,7 +40,10 @@ pub const Mesh = struct {
 };
 
 pub const Offsets = struct {
-    post_evaluate: usize,
+    /// `BlueprintPostEvaluateAnimation`, through `ProcessEvent`.
+    post_evaluate: ?usize,
+    /// `UAnimInstance::PostEvaluateAnimation`, hooked where there's no Blueprint event.
+    native: ?usize = null,
     /// `SkeletalMeshComponent.AnimScriptInstance`, its main one.
     anim_instance: usize,
     num_bones: Unreal.Call,
@@ -73,6 +79,7 @@ pub const Meshes = struct {
     /// Where the nearest are every frame, rather than now and then, while something needs it.
     precise: bool = false,
     listener: ?Listener = null,
+    native_hook: ?sdk.hooks.FnHook(PostEvaluateFn) = null,
 
     pub fn find(ue: *const Unreal, loop: *Loop, camera: *const Camera, missing: *[]const u8) !Meshes {
         const names = [_][]const u8{ "AnimInstance", "MeshComponent", "SkinnedMeshComponent", "SceneComponent", "SkeletalMeshComponent" };
@@ -83,19 +90,24 @@ pub const Meshes = struct {
             return error.MissingClass;
         };
         const anim, const mesh, const skinned, const scene, const skeletal = found;
+        const anim_at = ue.offsetOf(skeletal, "AnimScriptInstance") orelse {
+            missing.* = "AnimScriptInstance";
+            return error.MissingProperty;
+        };
+        const blueprint = ue.functionNamed(anim, "BlueprintPostEvaluateAnimation");
+        const native = if (blueprint == null) nativePostEvaluate(ue, skeletal, anim_at) else null;
+        if (blueprint == null and native == null) {
+            missing.* = "BlueprintPostEvaluateAnimation";
+            return error.MissingFunction;
+        }
         return .{
             .ue = ue,
             .loop = loop,
             .camera = camera,
             .off = .{
-                .post_evaluate = ue.functionNamed(anim, "BlueprintPostEvaluateAnimation") orelse {
-                    missing.* = "BlueprintPostEvaluateAnimation";
-                    return error.MissingFunction;
-                },
-                .anim_instance = ue.offsetOf(skeletal, "AnimScriptInstance") orelse {
-                    missing.* = "AnimScriptInstance";
-                    return error.MissingProperty;
-                },
+                .post_evaluate = blueprint,
+                .native = native,
+                .anim_instance = anim_at,
                 .num_bones = try ue.callOf(skinned, "GetNumBones", &.{"ReturnValue"}, missing),
                 .to_world = try ue.callOf(scene, "K2_GetComponentToWorld", &.{"ReturnValue"}, missing),
                 .skeletal = skeletal,
@@ -109,7 +121,33 @@ pub const Meshes = struct {
         };
     }
 
+    /// From `SkeletalMeshComponent`'s class default, whose vtable is the class's own.
+    fn nativePostEvaluate(ue: *const Unreal, skeletal: usize, anim_at: usize) ?usize {
+        for (0..ue.objects.count()) |i| {
+            const obj = ue.objects.get(i) orelse continue;
+            if (ue.flagsOf(obj) & Unreal.class_default == 0 or ue.classOf(obj) != skeletal) continue;
+            const f = post_evaluate.find(ue, obj, anim_at) orelse break;
+            log.info("No BlueprintPostEvaluateAnimation, so posing hooks PostEvaluateAnimation", .{});
+            return f;
+        }
+        return null;
+    }
+
+    /// Hooks the native post-evaluate, when that's what there is. Game thread or not, it's before
+    /// the game animates anything with it.
+    pub fn startNative(self: *Meshes) !void {
+        const f = self.off.native orelse return;
+        self.native_hook = try sdk.hooks.createFnWith(PostEvaluateFn, f, onNative, self, .{ .enabled = true });
+    }
+
+    fn onNative(self: *Meshes, hook: sdk.hooks.FnHook(PostEvaluateFn), anim_instance: usize) void {
+        hook.original()(anim_instance);
+        onPostEvaluate(self, anim_instance, null);
+    }
+
     pub fn deinit(self: *Meshes) void {
+        if (self.native_hook) |h| h.destroy();
+        self.native_hook = null;
         if (self.limit_setting) |s| s.remove();
         self.map.deinit(gpa);
         self.nearest_list.deinit(gpa);
