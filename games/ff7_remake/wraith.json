@@ -1,0 +1,29 @@
+{
+  "$schema": "https://hub.wraith.io/schema/v1/wraith.json",
+  "id": "ff7_remake",
+  "kind": "plugin",
+  "version": "0.0.0",
+  "apiVersion": 3,
+  "provider": "native",
+  "title": "FF7 Remake",
+  "summary": "Game speed and pause for Final Fantasy VII Remake Intergrade, through the game's own speed.",
+  "author": "Asgard",
+  "descriptionFile": "README.md",
+  "depends": [
+    "unreal"
+  ],
+  "devDepends": {
+    "unreal": "../../engines/unreal"
+  },
+  "arches": [
+    "x64"
+  ],
+  "game": {
+    "exes": [
+      "ff7remake_.exe"
+    ],
+    "ids": [
+      "steam-1462040"
+    ]
+  }
+}

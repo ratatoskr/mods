@@ -1,0 +1,13 @@
+.{
+    .name = .ff7_remake,
+    .version = "0.0.0",
+    .dependencies = .{
+        .wraith = .{
+            .url = "git+https://github.com/ratatoskr/wraith#39654a60a9910e300a9582d0eb709519f8a407af",
+            .hash = "wraith-0.0.0-sZo_9wnWaQBdmz9MPoaZTqyRI23ZKhO9X7g6QRyLoeJI",
+        },
+    },
+    .minimum_zig_version = "0.18.0-dev.1335+e73250965",
+    .paths = .{""},
+    .fingerprint = 0x662fdad09f5adcee,
+}
