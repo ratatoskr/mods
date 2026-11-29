@@ -1,6 +1,6 @@
 .{
     .name = .granblue_relink,
-    .version = "0.0.0",
+    .version = "0.0.9",
     .dependencies = .{
         .wraith = .{
             .url = "git+https://github.com/ratatoskr/wraith#39654a60a9910e300a9582d0eb709519f8a407af",
