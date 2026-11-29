@@ -1,12 +1,12 @@
 {
   "$schema": "https://hub.wraith.io/schema/v1/wraith.json",
-  "id": "ff7_remake",
+  "id": "ff7",
   "kind": "plugin",
   "version": "0.0.0",
   "apiVersion": 3,
   "provider": "native",
-  "title": "FF7 Remake",
-  "summary": "Game speed and pause for Final Fantasy VII Remake Intergrade, through the game's own speed.",
+  "title": "FF7 Remake and Rebirth",
+  "summary": "Game speed, pause and Photo mode's Look for Final Fantasy VII Remake Intergrade and Rebirth, through the games' own settings.",
   "author": "Asgard",
   "descriptionFile": "README.md",
   "depends": [
@@ -20,10 +20,12 @@
   ],
   "game": {
     "exes": [
-      "ff7remake_.exe"
+      "ff7remake_.exe",
+      "ff7rebirth_.exe"
     ],
     "ids": [
-      "steam-1462040"
+      "steam-1462040",
+      "steam-2909400"
     ]
   }
 }

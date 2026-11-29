@@ -1,5 +1,5 @@
 .{
-    .name = .ff7_remake,
+    .name = .ff7,
     .version = "0.0.0",
     .dependencies = .{
         .wraith = .{
@@ -9,5 +9,5 @@
     },
     .minimum_zig_version = "0.18.0-dev.1335+e73250965",
     .paths = .{""},
-    .fingerprint = 0x662fdad09f5adcee,
+    .fingerprint = 0x380107aebb4b85cc,
 }

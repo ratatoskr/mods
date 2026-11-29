@@ -19,6 +19,9 @@ pub const max_total = 4096;
 /// Frames of animated meshes with no second array among them before it's taken there's only one.
 const single_after = 120;
 const flip_votes = 16;
+/// Frames on one mesh before learning moves to another, since some never swap their buffers, like
+/// menu models at the title.
+const stall_after = 300;
 
 /// An FTransform, as floats before UE5 and doubles after.
 pub const Layout = struct {
@@ -122,6 +125,9 @@ pub const Bones = struct {
     /// Its slot in the object array, to tell it's still there without reading it.
     watching_slot: u32 = 0,
     watching_animated: bool = false,
+    /// Frames spent on the one it's watching, and where in the nearest the next is picked from.
+    watched_for: u32 = 0,
+    watch_from: usize = 0,
     read_then: i32 = -1,
     votes: [2]u32 = .{ 0, 0 },
     single_frames: u32 = 0,
@@ -146,13 +152,21 @@ pub const Bones = struct {
             self.arrays = self.findArrays(nearest[0], first_count orelse return);
             return;
         };
+        self.watched_for += 1;
+        if (self.watched_for > stall_after) {
+            self.watch_from +%= 1;
+            self.watching = 0;
+        }
         if (!self.ue.objects.isAt(self.watching, self.watching_slot) or !self.doubled(self.watching)) {
-            self.watching = for (nearest) |c| {
+            self.watching = for (0..nearest.len) |k| {
+                const c = nearest[(self.watch_from + k) % nearest.len];
                 if (self.doubled(c)) break c;
             } else 0;
             if (self.watching != 0) self.watching_slot = self.ue.objects.slotOf(self.watching);
             self.probe = .{};
+            self.votes = .{ 0, 0 };
             self.watching_animated = false;
+            self.watched_for = 0;
             if (self.watching != 0) return;
             self.single_frames += 1;
             if (self.single_frames < single_after) return;
@@ -173,6 +187,7 @@ pub const Bones = struct {
                 return;
             };
             self.read_index = arrays + 2 * @sizeOf(TArray) + (k + 1) * 4;
+            self.watched_for = 0;
             log.info("Posing reads bones at +0x{x} in skinned meshes, drawn as +0x{x} says", .{ arrays, self.read_index.? });
             return;
         };

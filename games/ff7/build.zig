@@ -3,7 +3,7 @@ const wraith = @import("wraith");
 
 pub fn build(b: *std.Build) void {
     const plugin: wraith.Plugin = .init(b, .{
-        .name = "ff7_remake",
+        .name = "ff7",
         .root_source_file = b.path("src/root.zig"),
         .target = b.standardTargetOptions(.{}),
         .optimize = b.standardOptimizeOption(.{}),

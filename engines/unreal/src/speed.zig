@@ -97,8 +97,8 @@ pub const Speed = struct {
             if (self.let_go.swap(false, .acq_rel)) self.leave();
             return;
         }
-        // What the game has now, which it may have changed meanwhile, goes under ours
-        if (self.regained.swap(false, .acq_rel)) self.settings = 0;
+        // Got it back before leaving, so there's nothing to redo
+        if (self.regained.swap(false, .acq_rel)) self.let_go.store(false, .release);
         const world = self.world orelse return;
         const mem = world.ue.mem;
         const settings = world.settings() orelse return;
