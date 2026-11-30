@@ -2,7 +2,7 @@
   "$schema": "https://hub.wraith.io/schema/v1/wraith.json",
   "id": "ff7",
   "kind": "plugin",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "apiVersion": 3,
   "provider": "native",
   "title": "FF7 Remake and Rebirth",
