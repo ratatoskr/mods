@@ -476,8 +476,12 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
                     try v.links.appendNTimes(gpa, -1, n);
                     continue;
                 };
+                if (skel.names == 0) {
+                    try v.links.appendNTimes(gpa, -1, n);
+                    continue;
+                }
                 const names: [*]const usize = @ptrFromInt(skel.names);
-                for (0..n) |j| try v.links.append(gpa, if (skel.names == 0) -1 else by_name.get(nameAt(names[j])) orelse -1);
+                for (0..n) |j| try v.links.append(gpa, by_name.get(nameAt(names[j])) orelse -1);
             }
         }
 
