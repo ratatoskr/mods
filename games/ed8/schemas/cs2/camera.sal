@@ -1,0 +1,58 @@
+namespace Cs2;
+
+// ED8CameraMngr, a Phyre::PCameraPerspective with one set. Y up, right-handed, looking down -Z.
+[X86]
+struct CameraManager {
+    // GL-style, row-vector
+    [0x34]
+    Mat4 proj;
+
+    [0xB8]
+    f32 near;
+
+    [0xBC]
+    f32 far;
+
+    // What apply last built from
+    [0xC4]
+    f32 applied_fov; // vertical in radians
+
+    // Added to the eye and target while `shaking`'s non-zero
+    [0x10C]
+    Vec3 shake;
+
+    [0x138]
+    f32 shaking;
+
+    // The rotation apply built: rows are right, up and back
+    [0x1C4]
+    Mat4 basis;
+
+    [0x5BC]
+    Vec3 target;
+
+    [0x5CC]
+    Vec3 eye;
+
+    // Pitch, yaw and roll in radians. Up's -Y while pitch is in [pi/2, 3pi/2].
+    [0x5DC]
+    Vec3 angles;
+
+    [0x600]
+    f32 fov; // vertical in radians
+
+    // Moves it on by the script's eased moves and the sway
+    [Sig("E8 ?? ?? ?? ?? 8D 4E ?? E8 ?? ?? ?? ?? 5F", Rip), Thiscall]
+    void scripted(f32 dt);
+
+    // Builds the matrices
+    [Sig("E8 ?? ?? ?? ?? 33 C0 5F 5E 8B E5", Rip), Thiscall]
+    void apply();
+}
+
+// Battle's camera, which moves the camera manager round the fight on its own.
+[X86]
+struct BattleCamera {
+    [Sig("55 8B EC 83 E4 ?? F3 0F 10 45 ?? 83 EC ?? 56 57"), Thiscall]
+    void update(f32 dt);
+}

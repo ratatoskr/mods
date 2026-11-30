@@ -1,0 +1,15 @@
+namespace Cs3;
+
+// Draws the HUD's and menus' 2D: every sprite and window comes through `draw`, one at a time.
+struct SpriteRenderer {
+    // Draws one sprite. Non-zero is an error.
+    [Sig("E8 ?? ?? ?? ?? 8B D8 41 0F 2E F0", Rip)]
+    u64 draw(usize texture, f32 width, f32 height, f32 x, f32 y, usize color, ?f32* uv, usize transform, u32 flags);
+}
+
+// The field's minimap, whose map is 3D through a camera of its own.
+struct Minimap {
+    // Draws its map onto the screen, then gives the scene's camera back
+    [Sig("40 55 56 57 41 56 41 57 48 8D AC 24 ?? ?? ?? ?? 48 81 EC ?? ?? ?? ?? 83 B9")]
+    u64 draw();
+}

@@ -1,0 +1,174 @@
+namespace Cs3;
+
+// CharWork, a character.
+struct Chara {
+    // Where its name starts, like C_CHR000
+    [0xA8]
+    u8 name;
+
+    [0xC8]
+    Model* model;
+
+    // Its row in t_name, -1 for none
+    [0x7D8]
+    i16 chrid;
+
+    // What hangs off it, like ears, a tail or a weapon, as `Object*`s
+    [0x828]
+    u32 child_count;
+
+    [0x830]
+    usize children;
+
+    // Updates its model, from animation on
+    [Sig("40 53 48 83 EC ?? 48 8B D9 48 8B 89 ?? ?? ?? ?? E8 ?? ?? ?? ?? C6 83")]
+    void updateModel(f32 dt);
+}
+
+// ObjectBase, anything in the scene with a model.
+struct Object {
+    // Where its name starts
+    [0xA8]
+    u8 name;
+
+    [0xC8]
+    Model* model;
+
+}
+
+// FDAEController, a model: characters, their weapons, props.
+struct Model {
+    [0x20]
+    Node* root;
+
+    // Skinned meshes, as `Skin*`s
+    [0x38]
+    u32 skin_count;
+
+    [0x40]
+    usize skins;
+
+    // Where other models hang off it, as `AttachPoint*`s
+    [0x88]
+    u32 attach_count;
+
+    [0x90]
+    usize attaches;
+
+    // Animates it, runs its controllers and dynamic bones, and builds its joints
+    [Sig("F3 0F 11 4C 24 ?? 53 55")]
+    void update(f32 dt);
+}
+
+// A skinned mesh. Matrices read as row vectors.
+struct Skin {
+    [0x00]
+    Skeleton* skeleton;
+
+    // Where the mesh is in the world: its node's `world`
+    [0x08]
+    usize world;
+
+    // Animation's, a Mat4 per joint, under its parent
+    [0x18]
+    usize locals;
+}
+
+struct Skeleton {
+    [0x30]
+    u32 joint_count;
+
+    // Tagged strings, a usize each, with the lowest bit a flag
+    [0x48]
+    usize names;
+
+    // An i32 per joint, -1 for none
+    [0x58]
+    usize parents;
+}
+
+// A model's node. Its top ones are the root and the root's siblings.
+[Size(0x68)]
+struct Node {
+    [0x00]
+    Node* sibling;
+
+    [0x08]
+    Node* parent;
+
+    [0x10]
+    Node* child;
+
+    // Its world, 3x4, built from the locals down from the top
+    [0x18]
+    usize world;
+
+    // Column vectors stored by column, which reads as row vectors
+    [0x20]
+    Mat4 local;
+
+    // A tagged string, with the lowest bit a flag
+    [0x60]
+    usize name;
+
+    // Builds the worlds of it, its siblings and everything under them from their locals, under `base`
+    [Sig("E8 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 40 38 AE", Rip)]
+    void updateWorlds(Mat4* base);
+}
+
+// Where another model's node hangs off this one: on a joint of a skin, or on one of its nodes.
+struct AttachPoint {
+    // The node it's on, when not on a skin
+    [0x00]
+    Node* node;
+
+    // The skin it's on, or none for a node
+    [0x08]
+    Skin* skin;
+
+    [0x10]
+    u32 joint;
+
+    // The other model's node it places, setting its local to where it hangs
+    [0x28]
+    Node* target;
+
+    // From the joint to where it hangs
+    [0x30]
+    Mat4 offset;
+}
+
+// t_name.
+struct NameTable {
+    [0x38]
+    u32 count;
+
+    // `NameRow`s, 0x50 apart
+    [0x40]
+    usize rows;
+}
+
+[Size(0x50)]
+struct NameRow {
+    [0x00]
+    i16 chrid;
+
+    // Tagged strings, with the lowest bit a flag
+    [0x08]
+    usize name;
+
+    // Its model, like C_CHR000
+    [0x10]
+    usize model;
+}
+
+// EquipObject, something a character wears or holds, like ears or a weapon. Updates its own model.
+[wraith.VirtualTable("4C 8D 3D ?? ?? ?? ?? 0F 1F 44 00", Rip)]
+struct Equip {
+    [0xC8]
+    Model* model;
+
+    // Its model's whole update, a copy of `Model.update`'s
+    [Virtual(8)]
+    void update(f32 dt);
+}

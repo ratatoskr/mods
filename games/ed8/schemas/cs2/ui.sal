@@ -1,0 +1,17 @@
+namespace Cs2;
+
+// Draws the HUD's and menus' 2D: every sprite and window comes through `draw`, one at a time.
+[X86]
+struct SpriteRenderer {
+    // Draws one sprite; the result's ignored.
+    [Sig("E8 ?? ?? ?? ?? 83 C4 ?? 8B 45 ?? 81 C7", Rip), Cdecl]
+    u64 draw(usize texture, f32 width, f32 height, f32 x, f32 y, usize color, ?f32* uv, usize transform, u32 flags);
+}
+
+// The field's minimap. Its map's drawn into a texture, then onto the screen.
+[X86]
+struct Minimap {
+    // Puts the small map's texture on the screen. Gives 0.
+    [Sig("55 8B EC 81 EC ?? ?? ?? ?? 56 8B F1 83 BE"), Thiscall]
+    u64 draw();
+}

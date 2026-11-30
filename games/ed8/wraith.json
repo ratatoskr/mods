@@ -1,0 +1,33 @@
+{
+  "$schema": "https://hub.wraith.io/schema/v1/wraith.json",
+  "id": "ed8",
+  "kind": "plugin",
+  "version": "0.0.0",
+  "apiVersion": 3,
+  "provider": "native",
+  "title": "Trails of Cold Steel and Reverie Support",
+  "summary": "Support for Falcom's ed8 games on PhyreEngine: Trails of Cold Steel I to IV and Trails into Reverie.",
+  "author": "Asgard",
+  "descriptionFile": "README.md",
+  "provides": ["camera", "speed", "posing"],
+  "game": {
+    "ids": [
+      "steam-538680",
+      "steam-748490",
+      "steam-991270",
+      "steam-1198090",
+      "steam-1668540"
+    ],
+    "exes": [
+      "ed8.exe",
+      "ed8jp.exe",
+      "ed8_2_PC_US.exe",
+      "ed8_2_PC_JP.exe",
+      "ed8_3_PC.exe",
+      "ed8_3_PC_JP.exe",
+      "ed8_4_PC.exe",
+      "ed8_4_PC_JP.exe",
+      "hnk.exe"
+    ]
+  }
+}

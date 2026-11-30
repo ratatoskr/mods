@@ -1,0 +1,17 @@
+namespace Reverie;
+
+// The game. The world's `dt` is scaled by both script speeds.
+[Instance("3E 4C 8B 15", Rip)]
+struct Game {
+    // t_name, characters' names by chrid
+    [0x5F8158]
+    NameTable* names;
+
+    // The second script speed, 1 normally. It only changes while a script eases it.
+    [0x4E50]
+    f32 speed;
+
+    // The frame's update: eases the speeds, then updates the scene
+    [Sig("E8 ?? ?? ?? ?? 85 C0 0F 85 ?? ?? ?? ?? 4C 8B 15", Rip)]
+    i32 update(f32 dt);
+}

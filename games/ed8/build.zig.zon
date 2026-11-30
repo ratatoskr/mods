@@ -1,0 +1,13 @@
+.{
+    .name = .ed8,
+    .version = "0.0.0",
+    .dependencies = .{
+        .wraith = .{
+            .url = "git+https://github.com/ratatoskr/wraith#9b79a71dabcc2cc2c982c93aaca313787cacd630",
+            .hash = "wraith-0.0.0-sZo_9xVPagBIbrlZA1J1eXR2YYphA_KBu45OSaoG793A",
+        },
+    },
+    .minimum_zig_version = "0.18.0-dev.1339+1ca205940",
+    .paths = .{""},
+    .fingerprint = 0x98cec6e49e27f8b4,
+}
