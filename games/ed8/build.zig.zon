@@ -1,6 +1,6 @@
 .{
     .name = .ed8,
-    .version = "0.0.0",
+    .version = "0.0.1",
     .dependencies = .{
         .wraith = .{
             .url = "git+https://github.com/ratatoskr/wraith#c116325cc8a5d4feaa7876531145f105e02b9131",
