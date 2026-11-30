@@ -14,24 +14,65 @@
     "speed",
     "posing"
   ],
-  "game": {
-    "ids": [
-      "steam-538680",
-      "steam-748490",
-      "steam-991270",
-      "steam-1198090",
-      "steam-1668540"
-    ],
-    "exes": [
-      "ed8.exe",
-      "ed8jp.exe",
-      "ed8_2_PC_US.exe",
-      "ed8_2_PC_JP.exe",
-      "ed8_3_PC.exe",
-      "ed8_3_PC_JP.exe",
-      "ed8_4_PC.exe",
-      "ed8_4_PC_JP.exe",
-      "hnk.exe"
-    ]
-  }
+  "games": [
+    {
+      "name": "cs1",
+      "schema": "Cs1",
+      "ids": [
+        "steam-538680"
+      ],
+      "exes": [
+        "ed8.exe",
+        "ed8jp.exe"
+      ],
+      "arch": "x86"
+    },
+    {
+      "name": "cs2",
+      "schema": "Cs2",
+      "ids": [
+        "steam-748490"
+      ],
+      "exes": [
+        "ed8_2_PC_US.exe",
+        "ed8_2_PC_JP.exe"
+      ],
+      "arch": "x86"
+    },
+    {
+      "name": "cs3",
+      "schema": "Cs3",
+      "ids": [
+        "steam-991270"
+      ],
+      "exes": [
+        "ed8_3_PC.exe",
+        "ed8_3_PC_JP.exe"
+      ],
+      "arch": "x64"
+    },
+    {
+      "name": "cs4",
+      "schema": "Cs4",
+      "ids": [
+        "steam-1198090"
+      ],
+      "exes": [
+        "ed8_4_PC.exe",
+        "ed8_4_PC_JP.exe"
+      ],
+      "arch": "x64"
+    },
+    {
+      "name": "reverie",
+      "schema": "Reverie",
+      "ids": [
+        "steam-1668540"
+      ],
+      "exes": [
+        "hnk.exe"
+      ],
+      "arch": "x64"
+    }
+  ]
 }

@@ -19,7 +19,7 @@ pub fn Camera(comptime G: type, comptime Speed: type) type {
         const ScriptedHook = sdk.hooks.FnHook(Manager.Fns.scripted);
         const BattleHook = sdk.hooks.FnHook(G.BattleCamera.Fns.update);
         /// III on keeps where it's headed and where it is; I and II have the one
-        const two_sets = @hasField(Manager, "goal_eye");
+        const two_sets = G.has(.CameraManager, .goal_eye);
         const onApply = if (two_sets) onApplySet else onApplyOne;
         const Set = struct { eye: *math.Vec3, target: *math.Vec3, angles: *math.Vec3, fov: *f32 };
 

@@ -26,10 +26,10 @@ pub fn Look(comptime G: type) type {
 
         /// Horizon eases its depth of field's values, Daybreak just sets them
         const Value = @FieldType(DepthOfField, "blur");
-        const eases_focus = @hasField(DepthOfField, "focus_from");
+        const eases_focus = G.has(.DepthOfField, .focus_from);
         /// By label and field. Not every game has each, like Sky's black and white.
         const filters = .{ .{ "Black and white", "monotone" }, .{ "Negative", "negative" } };
-        const has_filters = @hasField(G.Renderer, "monotone") or @hasField(G.Renderer, "negative");
+        const has_filters = G.has(.Renderer, .monotone) or G.has(.Renderer, .negative);
 
         /// The game's own, kept while Look has its own on, to put back after.
         const GameDof = struct { dof: *DepthOfField, on: u8, focus_mode: i32, blur: Value, sharp: Value, falloff: Value, target: usize, target_node: usize };

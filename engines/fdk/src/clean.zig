@@ -6,7 +6,7 @@ const W = sdk.api.wraith;
 const ui = sdk.ui;
 
 pub fn Clean(comptime G: type, comptime screen_layers: []const i32) type {
-    if (!@hasDecl(G, "UiLayers")) return struct {
+    if (!G.has(.UiLayers, null)) return struct {
         pub fn start(_: *@This()) !void {
             return error.NotKnownForThisGame;
         }

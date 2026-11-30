@@ -4,7 +4,7 @@ const std = @import("std");
 
 /// Like "Van". Null till the tables are loaded, or for one without a name.
 pub fn nameOf(comptime G: type, chrid: u32) ?[]const u8 {
-    const text = std.mem.span((if (@hasDecl(G, "Game")) looked(G, chrid) else read(G, chrid)) orelse return null);
+    const text = std.mem.span((if (G.has(.Game, null)) looked(G, chrid) else read(G, chrid)) orelse return null);
     return if (text.len > 0) text else null;
 }
 

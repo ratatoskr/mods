@@ -8,7 +8,7 @@ const log = sdk.log.scoped(.fdk);
 
 /// `Speed` is the game's `speed.Speed`, for Wraith's share of the time.
 pub fn NearFade(comptime G: type, comptime Speed: type) type {
-    if (!@hasDecl(G, "Chara") or !@hasField(G.Chara, "near_fade")) return struct {
+    if (!G.has(.Chara, .near_fade)) return struct {
         speed: *const Speed,
         never: std.atomic.Value(bool) = .init(false),
         pub fn start(_: *@This()) void {}

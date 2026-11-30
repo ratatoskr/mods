@@ -83,8 +83,8 @@ pub const Plugin = struct {
     channel_at: sdk.atomic.Value(usize) = .init(0),
 
     pub fn start(self: *Plugin, ctx: *sdk.Context) !void {
-        const exe = ctx.wraith.game().gameInfo().exe;
-        if (std.ascii.endsWithIgnoreCase(exe, "ff7rebirth_.exe")) self.game = &rebirth;
+        // Which of wraith.json's games Wraith's in
+        if (std.mem.eql(u8, ctx.game, "rebirth")) self.game = &rebirth;
         self.unreal = sdk.salamander.service(ue.Unreal, "unreal") orelse return error.NoUnreal;
         self.speed_lease = try sdk.Lease.claimSpeed(.init(self, changed), .none);
         self.tick_sub = try sdk.threads.onTick(self, tick);

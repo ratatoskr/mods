@@ -23,7 +23,7 @@ const seen_room = 256;
 const max_depth = 8;
 
 pub fn Posing(comptime G: type, comptime Speed: type) type {
-    if (!@hasDecl(G, "ModelInstance")) return struct {
+    if (!G.has(.ModelInstance, null)) return struct {
         speed: *const Speed = undefined,
         pub fn start(_: *@This()) !void {
             return error.NotKnownForThisGame;
@@ -36,15 +36,15 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
         const ModelInstance = G.ModelInstance;
         const DagNode = G.DagNode;
         /// The game's characters are known, for their names. Else they're named after their models
-        const has_chara = @hasDecl(G, "Chara");
+        const has_chara = G.has(.Chara, null);
         const Chara = if (has_chara) G.Chara else opaque {};
         const UpdateHook = if (has_chara) sdk.hooks.FnHook(Chara.Fns.onModelUpdate) else void;
         const Modifiers = ModelInstance.Fns.updateModifiers;
         const ModifiersHook = sdk.hooks.FnHook(Modifiers);
         /// The game says what's attached to a model, and where
-        const has_attachments = @hasDecl(G, "Attachment") and @hasField(ModelInstance, "attachments");
+        const has_attachments = G.has(.Attachment, null) and G.has(.ModelInstance, .attachments);
         /// The game places what's attached in its own function, else, like Sky, it's followed by hand
-        const has_place = has_attachments and @hasDecl(G.Attachment, "place");
+        const has_place = has_attachments and G.has(.Attachment, .place);
         /// Kai's placing can leave out modifiers; Kuro's runs them, posing it from `updateModifiers`
         const places_without_modifiers = has_place and @typeInfo(G.Attachment.Fns.place).@"fn".param_types.len == 5;
         /// What's attached is moved with its bone by hand while paused, so it's kept as last put
@@ -444,7 +444,7 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
 
         /// Sky 2nd keeps it apart from the node, which might not have one.
         fn worldOf(n: *DagNode) ?*Mat4 {
-            if (comptime @hasField(DagNode, "world")) return &n.world;
+            if (comptime G.has(.DagNode, .world)) return &n.world;
             const t = n.transform orelse return null;
             return &t.world;
         }

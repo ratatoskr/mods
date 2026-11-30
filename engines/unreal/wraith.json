@@ -14,7 +14,5 @@
     "posing",
     "speed"
   ],
-  "gameEngine": {
-    "id": "unreal"
-  }
+  "engine": "unreal"
 }

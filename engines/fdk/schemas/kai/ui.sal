@@ -1,8 +1,0 @@
-namespace Kai;
-
-// fdk::ui::Manager, the engine's side of the HUD and menus: their layouts, drawn a render layer at a time.
-struct UiLayers {
-    // Draws render layer `layer` into `commands`. The 2D pass asks for the HUD's and menus' in turn.
-    [Sig("E8 ?? ?? ?? ?? 48 8B 06 45 33 C0 49 8B 16", Rip)]
-    void drawLayer(usize commands, i32 layer);
-}

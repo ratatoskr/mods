@@ -15,20 +15,20 @@
   "devDepends": {
     "fdk": "../../engines/fdk"
   },
-  "arches": [
-    "x64"
-  ],
   "provides": [
     "tweaks"
   ],
-  "game": {
-    "exes": [
-      "kai.exe"
-    ],
-    "ids": [
-      "steam-3316940",
-      "gog-1501307817",
-      "epic-4636399b6c414feaa48112aa66abf19c"
-    ]
-  }
+  "games": [
+    {
+      "exes": [
+        "kai.exe"
+      ],
+      "ids": [
+        "steam-3316940",
+        "gog-1501307817",
+        "epic-4636399b6c414feaa48112aa66abf19c"
+      ],
+      "arch": "x64"
+    }
+  ]
 }

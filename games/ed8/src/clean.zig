@@ -11,10 +11,10 @@ pub fn Clean(comptime G: type) type {
         const Sprites = G.SpriteRenderer;
         const DrawHook = sdk.hooks.FnHook(Sprites.Fns.draw);
         /// The games whose minimap's drawn by a function of its own
-        const has_minimap = @hasDecl(G, "Minimap") and @hasDecl(G.Minimap, "Fns") and @hasDecl(G.Minimap.Fns, "draw");
+        const has_minimap = G.has(.Minimap, .draw);
         const MinimapHook = if (has_minimap) sdk.hooks.FnHook(G.Minimap.Fns.draw) else void;
         /// Reverie draws it in several ways from the field's own drawing
-        const has_field = @hasDecl(G, "Field");
+        const has_field = G.has(.Field, null);
         const FieldHook = if (has_field) sdk.hooks.FnHook(G.Field.Fns.render) else void;
 
         /// Any thread: the toolbar sets it, the game's drawing reads it

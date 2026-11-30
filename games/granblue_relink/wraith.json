@@ -15,15 +15,15 @@
     "posing",
     "speed"
   ],
-  "game": {
-    "ids": [
-      "steam-881020"
-    ],
-    "exes": [
-      "granblue_fantasy_relink.exe"
-    ]
-  },
-  "arches": [
-    "x64"
+  "games": [
+    {
+      "ids": [
+        "steam-881020"
+      ],
+      "exes": [
+        "granblue_fantasy_relink.exe"
+      ],
+      "arch": "x64"
+    }
   ]
 }

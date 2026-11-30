@@ -34,9 +34,9 @@ pub fn Camera(comptime G: type, comptime Speed: type, comptime NearFade: type) t
         const ApplyHook = sdk.hooks.FnHook(Apply);
         /// It applies one of several controllers, by index
         const indexed = @typeInfo(Apply).@"fn".param_types.len == 3;
-        pub const has_look = @hasDecl(G, "Graphics");
+        pub const has_look = G.has(.Graphics, null);
         /// Sky's camera has no shift, so Lens is just its near clip there
-        const has_shift = @hasField(GameCamera, "shift_x");
+        const has_shift = G.has(.Camera, .shift_x);
 
         /// The game's own, kept while Lens has its own on, to put back after.
         const Gave = struct { camera: *GameCamera, near: f32, shift_x: f32, shift_y: f32 };
@@ -91,7 +91,7 @@ pub fn Camera(comptime G: type, comptime Speed: type, comptime NearFade: type) t
 
         /// The camera a manager sets: the one it holds, or itself.
         fn cameraOf(manager: *Manager) ?*GameCamera {
-            if (comptime @hasField(Manager, "camera")) return manager.camera;
+            if (comptime G.has(.CameraManager, .camera)) return manager.camera;
             return @ptrCast(@alignCast(manager));
         }
 

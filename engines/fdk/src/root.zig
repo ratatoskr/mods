@@ -1,5 +1,5 @@
-//! Falcom's FDK, under Trails through Daybreak, Horizon, the Sky remakes and Ys X. Layouts shift
-//! between games, so each has its own schemas and the code's shared.
+//! Falcom's FDK, under Trails through Daybreak, Horizon, the Sky remakes and Ys X. Each game's types
+//! come from the `Fdk` family, and the code's shared.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -26,39 +26,9 @@ const Options = struct {
     two_clocks: bool = false,
 };
 
-/// The games it knows, by exe.
-const Game = enum {
-    /// Trails beyond the Horizon
-    kai,
-    /// Trails through Daybreak
-    kuro,
-    /// Trails through Daybreak II
-    kuro2,
-    /// Trails in the Sky 1st Chapter
-    sora1,
-    /// Trails in the Sky 2nd Chapter
-    sora2,
-    /// Ys X: Proud Nordics
-    ysx,
-
-    const exes = [_]struct { []const u8, Game }{
-        .{ "kai.exe", .kai },
-        .{ "kuro.exe", .kuro },
-        .{ "kuro2.exe", .kuro2 },
-        .{ "sora_1st.exe", .sora1 },
-        .{ "sora_2nd.exe", .sora2 },
-        .{ "ysx_pn.exe", .ysx },
-    };
-
-    fn of(exe: []const u8) ?Game {
-        const name = std.fs.path.basename(exe);
-        for (exes) |e| if (std.ascii.eqlIgnoreCase(name, e[0])) return e[1];
-        return null;
-    }
-};
-
 /// What it does in a game, for that game's types `G`.
-fn Parts(comptime G: type, comptime options: Options) type {
+fn Parts(comptime G: type) type {
+    const options = optionsOf(G.game);
     return struct {
         const Self = @This();
         const GameSpeed = Speed(G, options.scale_once, options.two_clocks);
@@ -71,11 +41,23 @@ fn Parts(comptime G: type, comptime options: Options) type {
         speed: GameSpeed = .{},
         near_fade: GameNearFade = undefined,
         look: if (GameCamera.has_look) Look(G) else void = if (GameCamera.has_look) .{} else {},
+        /// The parts of the game it handles, see `sdk.Lease`. A game's own plugin can hold them instead.
+        camera_lease: ?sdk.Lease = null,
+        view_lease: ?sdk.Lease = null,
+        posing_lease: ?sdk.Lease = null,
 
         /// Each on its own, so what's missing only takes itself.
-        fn start(self: *Self, game: sdk.api.wraith.Game, ticks: ?sdk.Lease) void {
+        pub fn start(self: *Self, ctx: *sdk.Context) !void {
+            // Taken first, so nobody's ticks run on the render thread before the game's update has them
+            const ticks = sdk.threads.claimTicks(.none) catch |err| blk: {
+                log.warn("Wraith won't let the game's thread tick ({t}), so plugins' ticks stay on the render thread", .{err});
+                break :blk null;
+            };
+            self.camera_lease = sdk.Lease.claimCamera(.none) catch null;
+            self.view_lease = sdk.display.claimView(.none) catch null;
+            self.posing_lease = sdk.Lease.claimPosing(.none) catch null;
             self.speed.ticks = ticks;
-            self.speed.start(game) catch |err| log.err("Can't find the game's time scale, so Wraith can only speed it up: {t}", .{err});
+            self.speed.start(ctx.wraith.game()) catch |err| log.err("Can't find the game's time scale, so Wraith can only speed it up: {t}", .{err});
             self.camera.speed = &self.speed;
             self.speed.while_paused = .{ .ctx = self, .run = whilePaused };
             self.posing.speed = &self.speed;
@@ -98,7 +80,7 @@ fn Parts(comptime G: type, comptime options: Options) type {
             self.posing.whilePaused();
         }
 
-        fn stop(self: *Self) void {
+        pub fn stop(self: *Self) void {
             if (GameCamera.has_look) self.look.stop();
             self.clean.stop();
             self.camera.stop();
@@ -109,14 +91,14 @@ fn Parts(comptime G: type, comptime options: Options) type {
     };
 }
 
-const Games = union(Game) {
-    kai: Parts(schema.Kai, .{}),
-    kuro: Parts(schema.Kuro, .{}),
-    kuro2: Parts(schema.Kuro2, .{}),
-    sora1: Parts(schema.Sora1, sky),
-    sora2: Parts(schema.Sora2, sky),
-    ysx: Parts(schema.YsX, ysx),
-};
+/// Each game's options.
+fn optionsOf(comptime game: schema.Fdk.Game) Options {
+    return switch (game) {
+        .Kai, .Kuro, .Kuro2 => .{},
+        .Sora1, .Sora2 => sky,
+        .YsX => ysx,
+    };
+}
 
 /// Ys X's UI layers, without its fades, 3, 12 and 13.
 const ysx: Options = .{ .screen_layers = &.{ 0, 2, 4, 5, 8, 9, 10, 15 }, .two_clocks = true };
@@ -124,38 +106,7 @@ const ysx: Options = .{ .screen_layers = &.{ 0, 2, 4, 5, 8, 9, 10, 15 }, .two_cl
 /// The Sky remakes draw the same layers, without 10, and take the scale back out inline.
 const sky: Options = .{ .screen_layers = &.{ 0, 5, 15, 19, 20, 21, 85, 90, 95, 96, 100 }, .scale_once = true };
 
-pub const Plugin = struct {
-    parts: ?Games = null,
-    /// The parts of the game it handles, see `sdk.Lease`. A game's own plugin can hold them instead.
-    camera_lease: ?sdk.Lease = null,
-    view_lease: ?sdk.Lease = null,
-    posing_lease: ?sdk.Lease = null,
-
-    pub fn start(self: *Plugin, ctx: *sdk.Context) !void {
-        const exe = ctx.wraith.game().gameInfo().exe;
-        const game = Game.of(exe) orelse return log.warn("{s} is an FDK game this plugin doesn't know yet", .{std.fs.path.basename(exe)});
-        // Taken first, so nobody's ticks run on the render thread before the game's update has them
-        const ticks = sdk.threads.claimTicks(.none) catch |err| blk: {
-            log.warn("Wraith won't let the game's thread tick ({t}), so plugins' ticks stay on the render thread", .{err});
-            break :blk null;
-        };
-        self.camera_lease = sdk.Lease.claimCamera(.none) catch null;
-        self.view_lease = sdk.display.claimView(.none) catch null;
-        self.posing_lease = sdk.Lease.claimPosing(.none) catch null;
-        self.parts = switch (game) {
-            inline else => |g| @unionInit(Games, @tagName(g), .{}),
-        };
-        switch (self.parts.?) {
-            inline else => |*p| p.start(ctx.wraith.game(), ticks),
-        }
-    }
-
-    pub fn stop(self: *Plugin) void {
-        if (self.parts) |*parts| switch (parts.*) {
-            inline else => |*p| p.stop(),
-        };
-    }
-};
+pub const Plugin = sdk.MultiGame(schema.Fdk, Parts);
 
 comptime {
     sdk.exportPlugin(Plugin);

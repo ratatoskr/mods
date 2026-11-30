@@ -46,7 +46,7 @@ const min_factor = 1e-7;
 /// `two_clocks`: the update hands on time both as is and scaled, like Ys X's, so pausing scales the
 /// world to nearly nothing, as the camera needs the update.
 pub fn Speed(comptime G: type, comptime scale_once: bool, comptime two_clocks: bool) type {
-    if (!@hasDecl(G, "Application") or !@hasDecl(G, "HighSpeed")) return Off;
+    if (!G.has(.Application, null) or !G.has(.HighSpeed, null)) return Off;
     return struct {
         const Self = @This();
         const HighSpeed = G.HighSpeed;
@@ -54,10 +54,10 @@ pub fn Speed(comptime G: type, comptime scale_once: bool, comptime two_clocks: b
         const ScaleHook = if (scale_once) sdk.hooks.MidHook else sdk.hooks.FnHook(HighSpeed.Fns.scale);
         const InGameHook = sdk.hooks.FnHook(Application.Fns.updateInGame);
         /// Some games give the UI the frame's own time already, like Sky
-        const has_ui = @hasDecl(G, "UiManager");
+        const has_ui = G.has(.UiManager, null);
         const UiHook = if (has_ui) sdk.hooks.FnHook(G.UiManager.Fns.update) else void;
         /// Some games take their scale back out for timers, which ours isn't part of
-        const has_unscaled = @hasDecl(Application.Fns, "unscaled");
+        const has_unscaled = G.has(.Application, .unscaled);
         const UnscaledHook = if (has_unscaled) sdk.hooks.FnHook(Application.Fns.unscaled) else void;
 
         /// On the game's speed. Gets 1 as it's lost or let go.
