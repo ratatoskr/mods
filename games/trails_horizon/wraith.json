@@ -13,7 +13,7 @@
     "fdk"
   ],
   "devDepends": {
-    "fdk": "../../engines/fdk"
+    "fdk": "../fdk"
   },
   "provides": [
     "tweaks"

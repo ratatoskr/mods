@@ -14,7 +14,6 @@
     "posing",
     "speed"
   ],
-  "engine": "fdk",
   "games": [
     {
       "name": "kai",
