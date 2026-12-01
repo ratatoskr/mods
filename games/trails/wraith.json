@@ -6,7 +6,7 @@
   "apiVersion": 3,
   "provider": "native",
   "title": "Trails Tweaks",
-  "summary": "Money, item, battle, party and minigame tweaks for Trails beyond the Horizon and its Party window, and money and item tweaks for Daybreak I and II. The FDK plugin does photo mode.",
+  "summary": "A collection of tweaks for the 3D Trails games.",
   "author": "Asgard",
   "descriptionFile": "README.md",
   "devDepends": {
