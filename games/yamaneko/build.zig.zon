@@ -1,6 +1,6 @@
 .{
     .name = .yamaneko,
-    .version = "0.0.0",
+    .version = "0.0.1",
     .dependencies = .{
         .wraith = .{
             .url = "git+https://github.com/ratatoskr/wraith#dc90a06da9a6bc7be81f67c9bce9a71f29d7bd49",
