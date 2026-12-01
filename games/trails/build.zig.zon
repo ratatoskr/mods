@@ -1,0 +1,13 @@
+.{
+    .name = .trails,
+    .version = "0.0.0",
+    .dependencies = .{
+        .wraith = .{
+            .url = "git+https://github.com/ratatoskr/wraith#7064a6e86d0a282f0739fd35a05931c9df3fd3dd",
+            .hash = "wraith-0.0.0-sZo_9-3aagB12sd_qK1zkcutFycdAlEjS3HJ7kBn5zOo",
+        },
+    },
+    .minimum_zig_version = "0.18.0-dev.1343+917888f26",
+    .paths = .{""},
+    .fingerprint = 0x66bb393fad79eb9a,
+}

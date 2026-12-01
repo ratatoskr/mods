@@ -1,14 +1,29 @@
-[Instance("48 8B 0D ?? ?? ?? ?? BF", Rip)]
+family Trails;
+
+// The game's data tables, loaded from its .tbl files.
+[Kai: Instance("48 8B 0D ?? ?? ?? ?? BF", Rip),
+ Kuro: Instance("36 48 8B 15", Rip),
+ Kuro2: Instance("36 4C 8B 3D", Rip),
+ Sora1: Instance("F3 48 8B 35", Rip), Sora2: Instance("F3 48 8B 35", Rip)]
 struct DataTableManager {
     [0x10]
     NameTableHolder* names;
 
-    [0x38]
+    [0x38, Sora1: 0x40, Sora2: 0x40]
     ItemTableHolder* items;
 
     // t_minigame_fishing
-    [0x128]
+    [Kai: 0x128, Kuro2: 0x128]
     FishingTableHolder* fishing;
+
+    // Sky's ChrDataParam, where menus place each playable character's portrait. Only the 8 of them
+    [Only(Sora1, Sora2)]
+    [0xC8]
+    NameTableHolder* chr_data;
+
+    // Sky's BTResultTable, the battle result screen's rows for each playable character
+    [Sora1: 0x120, Sora2: 0x138]
+    NameTableHolder* battle_results;
 }
 
 struct NameTableHolder {
@@ -18,8 +33,13 @@ struct NameTableHolder {
 
 // ed9::datatable::NameTable, t_name.tbl. Its rows sit in `data`, where its section says.
 struct NameTable {
+    // The table's file: `#TBL`, how many sections, then `sections`. Other tables are laid out the same
     [0x10]
     usize data;
+
+    // Where it starts too, the same as `data`
+    [0x18]
+    usize start;
 
     [0x20]
     TableSection* sections;
@@ -54,20 +74,19 @@ struct ItemTableHolder {
     ItemTable* table;
 }
 
+// t_item.tbl, laid out like t_name.
 struct ItemTable {
     [0x10]
-    ItemTableData* data;
+    usize data;
+
+    [0x20]
+    TableSection* sections;
+
+    [0x28]
+    u32 section;
 }
 
-struct ItemTableData {
-    [0x54]
-    u32 count;
-
-    [0x148]
-    Item[count] items;
-}
-
-[Size(0xF8)]
+// A row of t_item. Rows are its section's `stride` apart.
 struct Item {
     [0x0]
     u32 id;
@@ -76,18 +95,20 @@ struct Item {
     u8 kind;
 
     // The most you can carry
-    [0xC8]
+    [0xC8, Sora1: 0xB8, Sora2: 0xCC]
     u32 max_count;
 
-    [0xD8]
+    [0xD8, Sora1: 0xC8, Sora2: 0xE0]
     cstring name;
 }
+[Only(Kai, Kuro2)]
 struct FishingTableHolder {
     [0x8]
     FishingTable* table;
 }
 
 // t_minigame_fishing, laid out like t_name. Its first section's FishInfo, every fish there is.
+[Only(Kai, Kuro2)]
 struct FishingTable {
     [0x10]
     usize data;
@@ -100,6 +121,7 @@ struct FishingTable {
 }
 
 // A FishInfo row. Its id is its item's, which has its name.
+[Only(Kai, Kuro2)]
 struct FishRow {
     [0x0]
     u16 id;

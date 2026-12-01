@@ -1,0 +1,83 @@
+family Trails;
+
+// ed9::savedata::Manager, everything that goes in a save.
+[Kai: Instance("3E 48 8B 1D", Rip),
+ Kuro: Instance("26 48 8B 05", Rip),
+ Kuro2: Instance("48 8B 0D ?? ?? ?? ?? BD", Rip),
+ Sora1: Instance("48 8B 15 ?? ?? ?? ?? 78", Rip), Sora2: Instance("48 8B 15 ?? ?? ?? ?? 78", Rip),
+ Tweak("Money & points")]
+struct GameStateManager {
+    // Every character's level, HP, EP and the rest, by roster slot
+    [Kai: 0x196EC0, Kuro: 0x9BCEC, Kuro2: 0x1771CC, Sora1: 0x1022F8, Sora2: 0x114598, Hidden]
+    Status[100] roster;
+
+    // How many of each item you have, by item id
+    [Kai: 0x1BB4C0, Kuro: 0xB7078, Kuro2: 0x196AE8, Sora1: 0x116724, Sora2: 0x128A4C, Hidden]
+    InventorySlot[4096] inventory;
+
+    [Kai: 0x297970, Kuro: 0x190188, Kuro2: 0x270CC8, Sora1: 0x1F38E0, Sora2: 0x20B628]
+    Sepith sepith;
+
+    [Kai: 0x297990, Kuro: 0x1901A8, Kuro2: 0x270CE8, Sora1: 0x1F3900, Sora2: 0x20B648, Range(0, 9999999)]
+    u32 mira;
+
+    [Kai: 0x297994, Label("G-Tokens"), Range(0, 9999999)]
+    u32 g_tokens;
+
+    [Kai: 0x297998]
+    u32 medals;
+
+    [Kai: 0x2979A0, Kuro: 0x1901B4, Kuro2: 0x270CF8]
+    u32 gourmet_points;
+
+    [Kai: 0x2979A8, ReadOnly]
+    f64 play_time;
+
+    [Kai: Sig("E8 ?? ?? ?? ?? 41 8B 47 ?? 41 89 86", Rip),
+     Kuro: Sig("E8 ?? ?? ?? ?? 41 8B 44 24 ?? 89 86", Rip),
+     Kuro2: Sig("E8 ?? ?? ?? ?? 8B 46 ?? 41 89 85", Rip),
+     Sora1: Sig("48 83 EC ?? 44 8B 81 ?? ?? ?? ?? 41 B9"), Sora2: Sig("48 83 EC ?? 44 8B 81 ?? ?? ?? ?? 41 B9")]
+    bool giveMira(u32 amount);
+
+    // SubMira. Kuro and Sora1 have it inlined where Mira's spent.
+    [Kai: Sig("E8 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? F3 0F 10 36", Rip),
+     Kuro2: Sig("44 8B 81 ?? ?? ?? ?? 45 33 C9")]
+    u32 spendMira(u32 amount);
+
+    // AddItem, for items, Sepith and the rest. Items stop at their `max_count`.
+    [Kai: Sig("E8 ?? ?? ?? ?? 8B 03 89 44 24", Rip),
+     Kuro: Sig("E8 ?? ?? ?? ?? 8B 03 89 45", Rip),
+     Kuro2: Sig("E8 ?? ?? ?? ?? FF C3 8B 47", Rip),
+     Sora1: Sig("E8 ?? ?? ?? ?? 8B 57 ?? 81 FA", Rip), Sora2: Sig("48 89 6C 24 ?? 56 57 41 56 48 83 EC ?? 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 ?? 48 8B 05")]
+    bool spawnItem(u32 itemId, u32 quantity);
+
+    // SubItem
+    [Kai: Sig("E8 ?? ?? ?? ?? FF C7 48 8B CB", Rip),
+     Kuro: Sig("E8 ?? ?? ?? ?? 8B 03 3D", Rip),
+     Kuro2: Sig("E8 ?? ?? ?? ?? 8B 03 3D", Rip),
+     Sora1: Sig("E8 ?? ?? ?? ?? 8B 06 48 8B 7C 24", Rip), Sora2: Sig("40 53 55 56 48 83 EC ?? 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 ?? 48 8B 05")]
+    bool subItem(u32 itemId, u32 quantity);
+
+    // The first time a dish is made, which adds its gourmet points
+    [Kai: Sig("E8 ?? ?? ?? ?? BA ?? ?? ?? ?? 49 8B 8C 24", Rip),
+     Kuro: Sig("E8 ?? ?? ?? ?? 49 8B 87 ?? ?? ?? ?? 83 88", Rip),
+     Kuro2: Sig("48 89 5C 24 ?? 57 48 83 EC ?? 8B FA 48 8B D9 E8")]
+    bool learnRecipe(u32 recipe);
+}
+
+struct Sepith {
+    u32 earth;
+    u32 water;
+    u32 fire;
+    u32 wind;
+    u32 time;
+    u32 space;
+    u32 mirage;
+    u32 mass_crystal;
+}
+
+[Size(4)]
+struct InventorySlot {
+    u16 count;
+    u8 flags;
+}

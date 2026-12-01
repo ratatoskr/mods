@@ -1,0 +1,80 @@
+{
+  "$schema": "https://hub.wraith.io/schema/v1/wraith.json",
+  "id": "trails",
+  "kind": "plugin",
+  "version": "0.0.25",
+  "apiVersion": 3,
+  "provider": "native",
+  "title": "Trails Tweaks",
+  "summary": "Money, item, battle, party and minigame tweaks for Trails beyond the Horizon and its Party window, and money and item tweaks for Daybreak I and II. The FDK plugin does photo mode.",
+  "author": "Asgard",
+  "descriptionFile": "README.md",
+  "depends": [
+    "fdk"
+  ],
+  "devDepends": {
+    "fdk": "../fdk"
+  },
+  "provides": [
+    "tweaks"
+  ],
+  "games": [
+    {
+      "name": "kai",
+      "schema": "Kai",
+      "exes": [
+        "kai.exe"
+      ],
+      "ids": [
+        "steam-3316940",
+        "gog-1501307817",
+        "epic-4636399b6c414feaa48112aa66abf19c"
+      ],
+      "arch": "x64"
+    },
+    {
+      "name": "kuro",
+      "schema": "Kuro",
+      "exes": [
+        "kuro.exe"
+      ],
+      "ids": [
+        "steam-2138610"
+      ],
+      "arch": "x64"
+    },
+    {
+      "name": "kuro2",
+      "schema": "Kuro2",
+      "exes": [
+        "kuro2.exe"
+      ],
+      "ids": [
+        "steam-2668430"
+      ],
+      "arch": "x64"
+    },
+    {
+      "name": "sora1",
+      "schema": "Sora1",
+      "exes": [
+        "sora_1st.exe"
+      ],
+      "ids": [
+        "steam-3375780"
+      ],
+      "arch": "x64"
+    },
+    {
+      "name": "sora2",
+      "schema": "Sora2",
+      "exes": [
+        "sora_2nd.exe"
+      ],
+      "ids": [
+        "steam-4225980"
+      ],
+      "arch": "x64"
+    }
+  ]
+}

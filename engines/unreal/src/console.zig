@@ -55,7 +55,7 @@ pub const Console = struct {
             return;
         }
         // Leaves a line for the box
-        if (ui.child("##history", .{ 0, -(ui.frameHeight() + ui.getStyle().item_spacing[1]) }, .{})) |scope| {
+        if (ui.child("##history", .{ 0, -(ui.frameHeight() + ui.scaled(ui.getStyle().item_spacing[1])) }, .{})) |scope| {
             defer scope.end();
             for (0..self.history_len) |i| {
                 const line = self.history[i][0..self.history_lens[i]];

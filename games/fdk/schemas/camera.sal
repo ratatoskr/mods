@@ -14,6 +14,12 @@ struct CameraManager {
      Sora2: Sig("E8 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? 8B 8E", Rip)]
     void applyCamera(f32 dt, i32 index);
 
+    // The cutscene camera's controller, which gets the world's time like the rest of a cutscene, so
+    // pausing stops it. The others keep their own pace.
+    [Only(Sora1, Sora2)]
+    [1]
+    const i32 event_controller;
+
     // Works out where it looks this frame and rebuilds its matrices.
     [Only(YsX)]
     [Sig("E8 ?? ?? ?? ?? 48 8B 07 48 8B 88", Rip)]

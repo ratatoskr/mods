@@ -74,7 +74,7 @@ pub const Plugin = struct {
         self.view_lease = sdk.display.claimView(.none) catch null;
         _ = try ctx.onDraw(&self.loop, Loop.frame);
         try ctx.addWindow(&self.console);
-        try ctx.menuItem("Console", &self.console.window.open);
+        try ctx.hubButton("Console", "terminal", &self.console.window.open);
         try ctx.spawn(setUp, .{self});
     }
 

@@ -78,7 +78,7 @@ pub fn Camera(comptime G: type, comptime Speed: type, comptime NearFade: type) t
         pub fn whilePaused(ctx: *anyopaque, dt: f32) void {
             const self: *Self = @ptrCast(@alignCast(ctx));
             const last = self.last orelse return;
-            self.applyCamera(self.apply, last.manager, dt, last.index);
+            self.applyCamera(self.apply, last.manager, if (isEvent(last.index)) 0 else dt, last.index);
         }
 
         fn applyIndexed(self: *Self, hook: ApplyHook, manager: *Manager, dt: f32, index: i32) void {
@@ -89,6 +89,12 @@ pub fn Camera(comptime G: type, comptime Speed: type, comptime NearFade: type) t
             self.applyCamera(hook, manager, dt, 0);
         }
 
+        /// A cutscene's camera, which goes at the world's speed like the rest of it, as in ed8.
+        fn isEvent(index: i32) bool {
+            if (comptime !G.has(.CameraManager, .event_controller)) return false;
+            return index == Manager.event_controller;
+        }
+
         /// The camera a manager sets: the one it holds, or itself.
         fn cameraOf(manager: *Manager) ?*GameCamera {
             if (comptime G.has(.CameraManager, .camera)) return manager.camera;
@@ -97,7 +103,8 @@ pub fn Camera(comptime G: type, comptime Speed: type, comptime NearFade: type) t
 
         fn applyCamera(self: *Self, hook: ApplyHook, manager: *Manager, dt: f32, index: i32) void {
             self.last = .{ .manager = manager, .index = index };
-            const paced = if (self.speed) |s| s.ownPace(dt) else dt;
+            // The game's time is the world's already
+            const paced = if (isEvent(index)) dt else if (self.speed) |s| s.ownPace(dt) else dt;
             if (indexed) hook.original()(manager, paced, index) else hook.original()(manager, paced);
             const camera = cameraOf(manager) orelse return;
             sdk.scene.setSpace(entity, space);

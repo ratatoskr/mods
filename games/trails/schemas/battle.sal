@@ -1,0 +1,17 @@
+family Trails;
+
+// The screen after a battle that hands out experience: ed9::battle::ResultMenu, or Sky's result dialog.
+[Only(Kai, Kuro, Kuro2, Sora1, Sora2)]
+struct ResultMenu {
+    // CalcGetExp, how much a character gets
+    [Kai: Str("ed9::battle::ResultMenu::CalcGetExp", Function),
+     Kuro: Str("ed9::battle::ResultMenu::CalcGetExp", Function),
+     Kuro2: Str("ed9::battle::ResultMenu::CalcGetExp", Function),
+     Sora1: Sig("48 89 4C 24 ?? 41 54 48 81 EC ?? ?? ?? ?? 4C 8B E2 48 85 D2 75 ?? 33 C0"), Sora2: Sig("48 89 4C 24 ?? 41 54 48 81 EC ?? ?? ?? ?? 4C 8B E2 48 85 D2 75 ?? 33 C0")]
+    i32 calcGetExp(usize chara, usize label);
+
+    // CalcGetHollowCoreExp, how much a character's hollow core gets
+    [Only(Kai, Kuro, Kuro2)]
+    [Str("ed9::battle::ResultMenu::CalcGetHollowCoreExp", Function)]
+    i32 calcGetHollowCoreExp(usize chara);
+}
