@@ -9,11 +9,9 @@
   "summary": "Money, item, battle, party and minigame tweaks for Trails beyond the Horizon and its Party window, and money and item tweaks for Daybreak I and II. The FDK plugin does photo mode.",
   "author": "Asgard",
   "descriptionFile": "README.md",
-  "depends": [
-    "fdk"
-  ],
   "devDepends": {
-    "fdk": "../fdk"
+    "fdk": "../fdk",
+    "ed8": "../ed8"
   },
   "provides": [
     "tweaks"
@@ -30,7 +28,10 @@
         "gog-1501307817",
         "epic-4636399b6c414feaa48112aa66abf19c"
       ],
-      "arch": "x64"
+      "arch": "x64",
+      "depends": [
+        "fdk"
+      ]
     },
     {
       "name": "kuro",
@@ -41,7 +42,10 @@
       "ids": [
         "steam-2138610"
       ],
-      "arch": "x64"
+      "arch": "x64",
+      "depends": [
+        "fdk"
+      ]
     },
     {
       "name": "kuro2",
@@ -52,7 +56,10 @@
       "ids": [
         "steam-2668430"
       ],
-      "arch": "x64"
+      "arch": "x64",
+      "depends": [
+        "fdk"
+      ]
     },
     {
       "name": "sora1",
@@ -63,7 +70,10 @@
       "ids": [
         "steam-3375780"
       ],
-      "arch": "x64"
+      "arch": "x64",
+      "depends": [
+        "fdk"
+      ]
     },
     {
       "name": "sora2",
@@ -74,7 +84,80 @@
       "ids": [
         "steam-4225980"
       ],
-      "arch": "x64"
+      "arch": "x64",
+      "depends": [
+        "fdk"
+      ]
+    },
+    {
+      "name": "reverie",
+      "schema": "Reverie",
+      "exes": [
+        "hnk.exe"
+      ],
+      "ids": [
+        "steam-1668540"
+      ],
+      "arch": "x64",
+      "depends": [
+        "ed8"
+      ]
+    },
+    {
+      "name": "cs4",
+      "schema": "Cs4",
+      "exes": [
+        "ed8_4_PC.exe"
+      ],
+      "ids": [
+        "steam-1198090"
+      ],
+      "arch": "x64",
+      "depends": [
+        "ed8"
+      ]
+    },
+    {
+      "name": "cs3",
+      "schema": "Cs3",
+      "exes": [
+        "ed8_3_PC.exe"
+      ],
+      "ids": [
+        "steam-991270"
+      ],
+      "arch": "x64",
+      "depends": [
+        "ed8"
+      ]
+    },
+    {
+      "name": "cs2",
+      "schema": "Cs2",
+      "exes": [
+        "ed8_2_PC_US.exe"
+      ],
+      "ids": [
+        "steam-748490"
+      ],
+      "arch": "x86",
+      "depends": [
+        "ed8"
+      ]
+    },
+    {
+      "name": "cs1",
+      "schema": "Cs1",
+      "exes": [
+        "ed8.exe"
+      ],
+      "ids": [
+        "steam-538680"
+      ],
+      "arch": "x86",
+      "depends": [
+        "ed8"
+      ]
     }
   ]
 }

@@ -50,10 +50,31 @@ struct Status {
 
     // Changes a value by `kind`. `add_hp` adds `value` to HP, kept within its limits.
     [Kai: Sig("E8 ?? ?? ?? ?? 45 85 F6 79", Rip),
-     Kuro: Sig("45 8B D8 4C 8B D1 83 FA 27 0F 87"),
-     Kuro2: Sig("45 8B D8 4C 8B D1 83 FA 27 0F 87"),
-     Sora1: Sig("83 FA 28 0F 87 ?? ?? ?? ?? 48 89 74 24 ?? 41 56 48 83 EC ?? 48 63 C2"), Sora2: Sig("83 FA 55 0F 87 ?? ?? ?? ?? 48 89 74 24 ?? 41 56 48 83 EC ?? 48 63 C2")]
+     Kuro: Sig("45 8B D8 4C 8B D1 83 FA"),
+     Kuro2: Sig("45 8B D8 4C 8B D1 83 FA"),
+     Sora1: Sig("E8 ?? ?? ?? ?? 48 8B 06 48 8B 88", Rip), Sora2: Sig("E8 ?? ?? ?? ?? 4C 8B 4C 24 ?? E9", Rip)]
     void change(u32 kind, i32 value);
+}
+
+// The Ed8 games' battle character, which keeps its own HP.
+[Only(Reverie, Cs4, Cs3, Cs2, Cs1)]
+struct Fighter {
+    // Bit `enemy` is set for enemies
+    [0x420, Cs4: 0x3A8, Cs3: 0x360, Cs2: 0x27C, Cs1: 0x1C8]
+    u32 flags;
+
+    [0x424, Cs4: 0x3AC, Cs3: 0x364, Cs2: 0x280, Cs1: 0x1CC]
+    i32 hp;
+
+    const u32 enemy = 1;
+
+    // Takes `amount` off HP, kept within its limits. Negative heals
+    [Reverie: Sig("40 55 56 41 56 48 8B EC 48 81 EC"),
+     Cs4: Sig("40 55 56 41 56 48 8D 6C 24"),
+     Cs3: Sig("E8 ?? ?? ?? ?? 41 FF C4 44 3B A3", Rip),
+     Cs2: Sig("E8 ?? ?? ?? ?? 6A ?? 53 8B CF E8", Rip),
+     Cs1: Sig("55 8B EC 56 8B F1 F7 86 ?? ?? ?? ?? ?? ?? ?? ?? 74 ?? 0F B7 86 ?? ?? ?? ?? 8B 4E ?? 50 E8 ?? ?? ?? ?? 85 C0 74 ?? F7 80 ?? ?? ?? ?? ?? ?? ?? ?? 8B F0 75 ?? 8B 86")]
+    u64 damage(i32 amount);
 }
 
 // An enemy on the field, which goes after the party once it notices them. Sky's is the state object of
@@ -73,8 +94,8 @@ struct FieldSymbol {
 
     // Each frame, its senses alone, noticing the party if they're close enough
     [Only(Kuro, Kuro2, Sora1, Sora2)]
-    [Kuro: Sig("48 89 5C 24 ?? 57 48 83 EC ?? 48 63 81 D8 00 00 00 48 8B D9 89 81 DC 00 00 00"),
-     Kuro2: Sig("48 89 5C 24 ?? 57 48 83 EC ?? 48 63 81 E0 00 00 00 48 8B D9 89 81 E4 00 00 00"),
+    [Kuro: Sig("E8 ?? ?? ?? ?? 80 7B ?? ?? 48 8B 7C 24", Rip),
+     Kuro2: Sig("E9 ?? ?? ?? ?? 48 8B 41 ?? 48 8B 89", Rip),
      Sora1: Sig("48 89 5C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 48 63 81 50 01 00 00 48 8B D9 89 81 54 01 00 00 0F 29 74 24 ?? 0F 28 F1 48 8D 3C 40 44 8B 84 B9 20 01 00 00 48 8D 34 B9 44 39 84 B9 24 01 00 00 74 ?? 33 C0 89 81 68 01 00 00 44 8B 84 B9 24 01 00 00 44 89 84 B9 20 01 00 00 89 86 28 01 00 00 8B 91 6C 01 00 00 44 3B C2 74 ?? 48 8B 81 58 01 00 00 48 85 C0 74 ?? 48 8B 49 08"), Sora2: Sig("48 89 5C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 48 63 81 68 01 00 00 48 8B D9 89 81 6C 01 00 00")]
     void updateSenses(f32 dt);
 }

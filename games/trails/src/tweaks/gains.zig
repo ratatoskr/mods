@@ -15,6 +15,15 @@ pub fn Gains(comptime G: type) type {
         const has_exp = G.has(.ResultMenu, null);
         const has_holo = G.has(.ResultMenu, .calcGetHollowCoreExp);
         const has_recipe = G.has(.GameStateManager, .learnRecipe);
+        /// Reverie's and Cs4's, given out at a rate
+        const has_award = G.has(.BattleExp, .award);
+        const BattleExp = if (has_award) G.BattleExp else void;
+        const AwardHook = if (has_award) sdk.hooks.Hook(BattleExp, .award) else void;
+        /// Cs3's, a character's before bonuses
+        const has_exp_for = G.has(.GameStateManager, .expFor) or G.has(.GameStateManager, .expForLevel);
+        /// Cs1's has no `base`
+        const exp_for_name = if (G.has(.GameStateManager, .expForLevel)) .expForLevel else .expFor;
+        const ExpForHook = if (has_exp_for) sdk.hooks.Hook(GameStateManager, exp_for_name) else void;
         const ResultMenu = if (has_exp) G.ResultMenu else void;
         const ExpHook = if (has_exp) sdk.hooks.Hook(ResultMenu, .calcGetExp) else void;
         const HoloHook = if (has_holo) sdk.hooks.Hook(ResultMenu, .calcGetHollowCoreExp) else void;
@@ -29,7 +38,7 @@ pub fn Gains(comptime G: type) type {
             pub const fields = .{ .times = .{ .min = 1, .max = 1000, .label = "Times" } };
         };
 
-        exp: ExpHook = undefined,
+        exp: if (has_award) AwardHook else if (has_exp_for) ExpForHook else ExpHook = undefined,
         holo: HoloHook = undefined,
         recipe: RecipeHook = undefined,
         exp_times: Atomic(u32) = .init(1),
@@ -37,8 +46,13 @@ pub fn Gains(comptime G: type) type {
         recipe_times: Atomic(u32) = .init(1),
 
         pub fn start(self: *Self, ctx: *sdk.Context) !void {
-            if (has_exp) {
-                self.exp = try sdk.hooks.hook(ResultMenu, .calcGetExp, expDetour, self);
+            if (has_exp or has_award or has_exp_for) {
+                self.exp = if (has_award)
+                    try sdk.hooks.hook(BattleExp, .award, awardDetour, self)
+                else if (has_exp_for)
+                    try sdk.hooks.hook(GameStateManager, exp_for_name, if (exp_for_name == .expForLevel) expForLevelDetour else expForDetour, self)
+                else
+                    try sdk.hooks.hook(ResultMenu, .calcGetExp, expDetour, self);
                 try sdk.tweaks.toggle(ctx, .{ .id = "exp_times", .title = "More experience", .section = sections.exp }, Times, self, Multiplier("exp", "exp_times"));
             }
             if (has_holo) {
@@ -69,6 +83,18 @@ pub fn Gains(comptime G: type) type {
 
         fn expDetour(self: *Self, hook: ExpHook, menu: *ResultMenu, chara: usize, label: usize) i32 {
             return common.times(hook.original()(menu, chara, label), self.exp_times.load(.acquire));
+        }
+
+        fn awardDetour(self: *Self, hook: AwardHook, battle: *BattleExp, rate: f32) void {
+            hook.original()(battle, rate * @as(f32, @floatFromInt(self.exp_times.load(.acquire))));
+        }
+
+        fn expForDetour(self: *Self, hook: ExpForHook, manager: *GameStateManager, level: u16, enemies: usize, base: u16) i32 {
+            return common.times(hook.original()(manager, level, enemies, base), self.exp_times.load(.acquire));
+        }
+
+        fn expForLevelDetour(self: *Self, hook: ExpForHook, manager: *GameStateManager, level: u16, enemies: usize) i32 {
+            return common.times(hook.original()(manager, level, enemies), self.exp_times.load(.acquire));
         }
 
         fn holoDetour(self: *Self, hook: HoloHook, menu: *ResultMenu, chara: usize) i32 {

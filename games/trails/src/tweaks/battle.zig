@@ -7,13 +7,17 @@ const common = @import("common.zig");
 const Atomic = sdk.atomic.Value;
 const sections = common.sections;
 
-/// For game `G`'s types. Restoring needs the save's roster, so it's only where that's found.
+/// For game `G`'s types. Restoring needs the save's roster or stats, so it's only where they're found.
 pub fn Battle(comptime G: type) type {
     return struct {
         const Self = @This();
-        const Status = G.Status;
-        const ChangeHook = sdk.hooks.Hook(Status, .change);
+        /// The Ed8 games take HP off their fighters themselves, the FDK ones through their Status's change
+        const fighters = G.has(.Fighter, .damage);
+        const Status = if (fighters) G.Fighter else G.Status;
+        const ChangeHook = if (fighters) sdk.hooks.Hook(Status, .damage) else sdk.hooks.Hook(Status, .change);
         const has_roster = G.has(.GameStateManager, .roster);
+        /// The Ed8 games', by id
+        const has_stats = G.has(.GameStateManager, .stats);
 
         change: ChangeHook = undefined,
         one_hit: Atomic(bool) = .init(false),
@@ -21,11 +25,11 @@ pub fn Battle(comptime G: type) type {
         no_dying: Atomic(bool) = .init(false),
 
         pub fn start(self: *Self, ctx: *sdk.Context) !void {
-            self.change = try sdk.hooks.hook(Status, .change, changeDetour, self);
+            self.change = if (fighters) try sdk.hooks.hook(Status, .damage, damageDetour, self) else try sdk.hooks.hook(Status, .change, changeDetour, self);
             try sdk.tweaks.toggle(ctx, .{ .id = "one_hit_kills", .title = "One-hit kills", .section = sections.combat }, struct {}, self, Flag("one_hit"));
             try sdk.tweaks.toggle(ctx, .{ .id = "no_damage", .title = "Party takes no damage", .section = sections.combat }, struct {}, self, Flag("no_damage"));
             try sdk.tweaks.toggle(ctx, .{ .id = "cant_die", .title = "Party can't die", .section = sections.combat }, struct {}, self, Flag("no_dying"));
-            if (has_roster) try sdk.tweaks.action(ctx, .{ .id = "restore", .title = "Restore HP, EP and CP", .section = sections.combat }, struct {}, self, restore);
+            if (has_roster or has_stats) try sdk.tweaks.action(ctx, .{ .id = "restore", .title = "Restore HP, EP and CP", .section = sections.combat }, struct {}, self, restore);
         }
 
         fn Flag(comptime name: []const u8) type {
@@ -63,6 +67,18 @@ pub fn Battle(comptime G: type) type {
             hook.original()(status, kind, v);
         }
 
+        fn damageDetour(self: *Self, hook: ChangeHook, fighter: *Status, amount: i32) u64 {
+            var v = amount;
+            if (v > 0) {
+                if (fighter.flags & Status.enemy == 0) {
+                    if (self.no_damage.load(.acquire)) v = 0;
+                    // Down to 1, but no further
+                    if (self.no_dying.load(.acquire) and @as(i64, fighter.hp) - v < 1) v = @max(0, fighter.hp - 1);
+                } else if (self.one_hit.load(.acquire)) v = 9_999_999;
+            }
+            return hook.original()(fighter, v);
+        }
+
         /// By its side, or where there's none, like Sky 2nd's, which fights on the save's own records,
         /// by being one of those.
         fn isParty(status: *const Status) bool {
@@ -75,6 +91,16 @@ pub fn Battle(comptime G: type) type {
 
         fn restore(_: *Self, _: anytype) !void {
             const manager = try G.GameStateManager.instanceOrFail();
+            if (comptime has_stats) {
+                const all: [*]G.CharStats = @ptrCast(&manager.stats);
+                for (all[0..G.GameStateManager.stat_count]) |*s| {
+                    if (s.max_hp == 0) continue;
+                    s.hp = s.max_hp;
+                    s.ep = s.max_ep;
+                    s.cp = s.max_cp;
+                }
+                return;
+            }
             for (&manager.roster) |*s| {
                 if (s.max_hp <= 0) continue;
                 s.hp = s.max_hp;

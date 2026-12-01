@@ -3,7 +3,8 @@
 //! and the window draws from that.
 //! Changes go back to the game thread, where Party's own methods make them, and the field puts the
 //! new party out on its next update. Kuro2 has some of those inlined in its scripts, so it does the
-//! same as they do.
+//! same as they do. The Ed8 games have one lineup in the save instead, with no flags, changed through
+//! the save's own join and leave, and what their scripts do after.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -14,6 +15,7 @@ const log = sdk.log.scoped(.trails);
 const gpa = std.heap.smp_allocator;
 const no_one = 0xFFFF;
 const gold: ui.Color = .{ 1, 0.8, 0.3, 1 };
+const cyan: ui.Color = .{ 0.4, 0.85, 1, 1 };
 
 /// For game `G`'s types.
 pub fn Party(comptime G: type) type {
@@ -25,16 +27,20 @@ pub fn Party(comptime G: type) type {
         const GameStateManager = schema.GameStateManager;
         const Flags = schema.PartyFlags;
 
-        const party_count = FieldManager.party_count;
+        /// The Ed8 games' one lineup, in the save
+        const reverie = G.has(.GameStateManager, .lineup);
+        const party_count = if (reverie) 1 else FieldManager.party_count;
         const party_state = if (G.has(.FieldState, .party)) G.FieldState.party else 0;
         /// Kuro has no attackers, support or reserve, so no front count or locks to go with it
-        const has_front = G.has(.Party, .front);
+        const has_front = !reverie and G.has(.Party, .front);
+        /// Attackers, support and reserve, though the Ed8 games' count of them can't be changed
+        const shows_front = has_front or reverie;
         /// Kuro's slots are inside its party
         const max_slots = 64;
         /// Far past any real party, so a count read from the game that's garbage can't run off the end
         const max_members = 64;
         /// Everyone the game has a slot for, so the view always has room
-        const max_roster = @typeInfo(@FieldType(GameStateManager, "roster")).array.len;
+        const max_roster = if (reverie) 64 else @typeInfo(@FieldType(GameStateManager, "roster")).array.len;
         /// Attack, the rest of the lineup supports
         const fighters = 4;
         const drag_kind = "trails_party_member";
@@ -53,6 +59,8 @@ pub fn Party(comptime G: type) type {
             count: u32 = 0,
             leader: u32 = 0,
             front: u32 = 0,
+            /// The Ed8 games', who's controlled, which needn't be the leader. `no_one` if they aren't in it
+            active: u32 = no_one,
             /// Each route's leader, to tell them apart. `no_one` for an empty one
             leaders: [party_count]u32 = @splat(no_one),
             roster: [max_roster]u32 = undefined,
@@ -77,6 +85,8 @@ pub fn Party(comptime G: type) type {
                 /// Adds the first if they're not in it, then trades places with the second
                 swap_in: [2]u32,
                 leader: u32,
+                /// The Ed8 games', who to control
+                active: u32,
                 front: u32,
                 flags: struct { who: u32, flags: Flags },
             },
@@ -141,7 +151,8 @@ pub fn Party(comptime G: type) type {
 
         pub fn start(self: *Self, ctx: *sdk.Context) !void {
             // Calling one that wasn't found panics, so go without the window instead
-            inline for (.{ schema.Party, FieldManager }) |T| if (comptime @hasDecl(T, "addresses")) {
+            const needed = if (reverie) .{ GameStateManager, G.FieldMap } else .{ schema.Party, FieldManager };
+            inline for (needed) |T| if (comptime @hasDecl(T, "addresses")) {
                 inline for (comptime std.meta.declarations(T.addresses)) |name| {
                     _ = @field(T.addresses, name)() catch |err| {
                         log.err("No Party window, since {s} wasn't found: {t}", .{ name, err });
@@ -177,6 +188,7 @@ pub fn Party(comptime G: type) type {
                 break :blk taken;
             };
             defer changes.deinit(gpa);
+            if (comptime reverie) return self.tickLineup(changes.items);
             const field = (FieldManager.instance() catch null) orelse return self.publish(.{});
             const parties: [*]schema.Party = @ptrCast(field.parties orelse return self.publish(.{}));
             var refresh = false;
@@ -241,7 +253,131 @@ pub fn Party(comptime G: type) type {
                 },
                 .front => |count| if (has_front) party.setFrontCount(count) else false,
                 .flags => |f| setFlags(party, f.who, f.flags),
+                .active => false,
             };
+        }
+
+        // The Ed8 games'
+
+        fn tickLineup(self: *Self, changes: []const Change) void {
+            const manager = (GameStateManager.instance() catch null) orelse return self.publish(.{});
+            for (changes) |c| {
+                if (!applyLineup(manager, c)) log.warn("The game wouldn't change the party ({t})", .{c.what});
+            }
+            if (!self.window.open) return;
+            var v: View = .{ .ready = true };
+            const ids = lineupIds(&manager.lineup);
+            v.count = @intCast(ids.len);
+            for (ids, v.members[0..ids.len]) |id, *m| m.* = .{ .chrid = id, .flags = @bitCast(@as(u32, 0)) };
+            if (ids.len > 0) v.leaders[0] = ids[0];
+            // The leader's whoever's first
+            v.leader = 0;
+            if (manager.field_map) |field| {
+                if (std.mem.findScalar(u16, ids, field.controlled)) |i| v.active = @intCast(i);
+            }
+            v.front = @intCast(@min(ids.len, fighters + lineupIds(&manager.support).len));
+            // Everyone with a flag, those who've joined in any route's flags first. The rest haven't yet,
+            // but can still be added. Reverie's tables follow on from the first
+            // Cs1's join marks nobody, so its list is everyone in order
+            const flagged = G.has(.GameStateManager, .chr_flags);
+            const count = if (flagged) @min(max_roster, GameStateManager.flag_count) else max_roster;
+            for ([_]bool{ true, false }) |want| {
+                for (0..count) |id| {
+                    var flags: u32 = 0;
+                    if (comptime flagged) {
+                        const f: [*]const u32 = &manager.chr_flags;
+                        for (0..GameStateManager.flag_tables) |t| flags |= f[t * GameStateManager.flag_count + id];
+                    }
+                    if ((!flagged or flags & GameStateManager.joined != 0) != want) continue;
+                    v.roster[v.roster_count] = @intCast(id);
+                    v.roster_count += 1;
+                }
+            }
+            self.publish(v);
+        }
+
+        fn applyLineup(manager: *GameStateManager, c: Change) bool {
+            const ids = lineupIds(&manager.lineup);
+            switch (c.what) {
+                .add => |who| {
+                    if (who >= no_one or std.mem.findScalar(u16, ids, @intCast(who)) != null) return false;
+                    joinField(manager, @intCast(who));
+                },
+                .remove => |who| {
+                    const id = std.math.cast(u16, who) orelse return false;
+                    // The field gets lost if who it's controlling leaves, so hand it to another attacker first
+                    if (manager.field_map) |field| if (field.controlled == id) {
+                        const next = for (ids[0..@min(ids.len, fighters)]) |other| {
+                            if (other != id) break other;
+                        } else return false;
+                        field.setControlled(next);
+                    };
+                    manager.leaveParty(id);
+                },
+                .swap => |pair| return swapLineup(manager, pair[0], pair[1]),
+                .swap_in => |pair| {
+                    if (pair[0] >= no_one) return false;
+                    if (std.mem.findScalar(u16, ids, @intCast(pair[0])) == null) joinField(manager, @intCast(pair[0]));
+                    return swapLineup(manager, pair[0], pair[1]);
+                },
+                .leader => |who| return ids.len > 0 and swapLineup(manager, who, ids[0]),
+                // One of the attackers
+                .active => |who| {
+                    const id = std.math.cast(u16, who) orelse return false;
+                    const i = std.mem.findScalar(u16, ids, id) orelse return false;
+                    if (i >= fighters) return false;
+                    (manager.field_map orelse return false).setControlled(id);
+                },
+                .front, .flags => return false,
+            }
+            return true;
+        }
+
+        /// Then onto the field, which Cs4's and Cs2's join leave to their caller, like their scripts do.
+        /// Cs2's leaves support too: past the 4 attacking, they join it.
+        fn joinField(manager: *GameStateManager, who: u16) void {
+            manager.joinParty(who);
+            if (comptime G.has(.GameStateManager, .addSupport)) {
+                if (common.lenOf(manager.lineup) - common.lenOf(manager.support) > fighters) manager.addSupport(who);
+            } else if (comptime G.has(.CharList, .append)) {
+                const support = common.lenOf(manager.support);
+                if (common.lenOf(manager.lineup) - support > fighters) {
+                    var id = who;
+                    if (GameStateManager.allocate((support + 1) * 2, 2)) |buffer| manager.support.append(buffer, &id);
+                }
+            }
+            if (comptime G.has(.GameStateManager, .field_flags)) {
+                if (manager.field_flags & GameStateManager.no_field != 0) return;
+                if (manager.field_map) |field| place(field);
+            }
+        }
+
+        fn place(field: *G.FieldMap) void {
+            if (comptime G.has(.FieldMap, .place)) field.place() else field.placeParty(1);
+        }
+
+        fn lineupIds(list: *G.CharList) []u16 {
+            const ids: [*]u16 = @ptrCast(list.ids orelse return &.{});
+            return ids[0..@min(common.lenOf(list.*), max_members)];
+        }
+
+        /// In place, then the support list's made a copy of the lineup's again, as leaving does, and the
+        /// field puts them out.
+        fn swapLineup(manager: *GameStateManager, a: u32, b: u32) bool {
+            const ids = lineupIds(&manager.lineup);
+            const i = std.mem.findScalar(u16, ids, std.math.cast(u16, a) orelse return false) orelse return false;
+            const j = std.mem.findScalar(u16, ids, std.math.cast(u16, b) orelse return false) orelse return false;
+            std.mem.swap(u16, &ids[i], &ids[j]);
+            for (lineupIds(&manager.support), fighters..) |*s, k| {
+                if (k < ids.len) s.* = ids[k];
+            }
+            if (manager.field_map) |field| {
+                // Who's controlled stays an attacker
+                const attackers = ids[0..@min(ids.len, fighters)];
+                if (attackers.len > 0 and std.mem.findScalar(u16, attackers, field.controlled) == null) field.setControlled(attackers[0]);
+                place(field);
+            }
+            return true;
         }
 
         /// Trades their places. The game's own rule is that guests stay put and whoever must fight
@@ -392,7 +528,7 @@ pub fn Party(comptime G: type) type {
                 return;
             }
             if (!v.has(self.picked)) self.picked = if (v.count > 0) v.members[0].chrid else no_one;
-            self.drawRoutes(&v);
+            if (party_count > 1) self.drawRoutes(&v);
             if (has_front) self.drawFront(&v);
             self.drawMembers(&v);
             self.drawPicked(&v);
@@ -465,8 +601,8 @@ pub fn Party(comptime G: type) type {
                 ui.text("{s}", .{nameOr(&buf, m.chrid)});
                 _ = ui.tableNextColumn();
                 const r = role(v, i, m.flags);
-                if (i == v.leader) ui.textColored(gold, "Leader", .{}) else if (r.dim) ui.textDisabled("{s}", .{r.label}) else ui.text("{s}", .{r.label});
-                if (i == v.leader) ui.tooltip("{s}, and leading", .{r.label});
+                if (i == v.leader) ui.textColored(gold, "Leader", .{}) else if (i == v.active) ui.textColored(cyan, "Active", .{}) else if (r.dim) ui.textDisabled("{s}", .{r.label}) else ui.text("{s}", .{r.label});
+                if (i == v.leader and i == v.active) ui.tooltip("{s}, leading, and the one you control", .{r.label}) else if (i == v.leader) ui.tooltip("{s}, and leading", .{r.label}) else if (i == v.active) ui.tooltip("{s}, and the one you control", .{r.label});
             }
         }
 
@@ -491,6 +627,7 @@ pub fn Party(comptime G: type) type {
             self.picked = m.chrid;
             const guest = isGuest(m.flags);
             if (ui.menuItem("Make leader", .{ .enabled = i != v.leader and i < fighters and !guest })) self.request(v.route, .{ .leader = m.chrid });
+            if (reverie and ui.menuItem("Make active", .{ .enabled = i != v.active and i < fighters })) self.request(v.route, .{ .active = m.chrid });
             if (ui.menuItem("Move up", .{ .enabled = i > 0 and !guest })) self.request(v.route, .{ .swap = .{ m.chrid, v.members[i - 1].chrid } });
             if (ui.menuItem("Move down", .{ .enabled = i + 1 < v.count and !guest })) self.request(v.route, .{ .swap = .{ m.chrid, v.members[i + 1].chrid } });
             ui.separator();
@@ -511,6 +648,13 @@ pub fn Party(comptime G: type) type {
                 defer off.end();
                 if (ui.smallButton("Make leader")) self.request(v.route, .{ .leader = m.chrid });
             }
+            if (reverie) {
+                ui.sameLine();
+                const off = ui.disabled(at == v.active or at >= fighters);
+                defer off.end();
+                if (ui.smallButton("Make active")) self.request(v.route, .{ .active = m.chrid });
+                ui.tooltip("Who you walk around as", .{});
+            }
             ui.sameLine();
             {
                 const off = ui.disabled(at == 0 or guest);
@@ -529,7 +673,7 @@ pub fn Party(comptime G: type) type {
                 defer off.end();
                 if (ui.smallButton("Take out")) self.request(v.route, .{ .remove = m.chrid });
             }
-            self.drawFlags(v, m);
+            if (!reverie) self.drawFlags(v, m);
         }
 
         fn drawFlags(self: *Self, v: *const View, m: Member) void {
@@ -624,7 +768,7 @@ pub fn Party(comptime G: type) type {
         };
 
         fn role(v: *const View, i: usize, f: Flags) Role {
-            if (!has_front) return if (f.join == .guest) .{ .label = "Guest", .dim = true } else .{ .label = "Member" };
+            if (!shows_front) return if (f.join == .guest) .{ .label = "Guest", .dim = true } else .{ .label = "Member" };
             if (f.join == .guest) return .{ .label = "Guest", .dim = true };
             if (f.join == .extra) return .{ .label = "Extra", .dim = true };
             if (i < fighters and i < v.front) return .{ .label = "Attacker" };

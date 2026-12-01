@@ -12,6 +12,8 @@ pub fn Field(comptime G: type) type {
         const Self = @This();
         const has_stealth = G.has(.FieldSymbol, .update) or G.has(.FieldSymbol, .updateSenses);
         const has_laser = G.has(.FioSneaking, null);
+        /// The Ed8 games' are patches over their field AI and touching enemies
+        const ed8 = G.has(.Patches, .noticed);
         /// Kuro2 updates a symbol's senses on their own, given the frame's time
         const senses_only = has_stealth and G.has(.FieldSymbol, .updateSenses);
         const update_name = if (senses_only) .updateSenses else .update;
@@ -27,6 +29,8 @@ pub fn Field(comptime G: type) type {
         laser: LaserHook = undefined,
 
         pub fn start(self: *Self, ctx: *sdk.Context) !void {
+            // The signatures are read at compile time
+            @setEvalBranchQuota(10_000);
             if (has_stealth) {
                 self.update = try sdk.hooks.hook(FieldSymbol, update_name, if (senses_only) sensesDetour else updateDetour, self);
                 try sdk.tweaks.hook(ctx, .{ .id = "stealth", .title = "Enemies don't notice you", .section = sections.field }, &self.update);
@@ -35,9 +39,13 @@ pub fn Field(comptime G: type) type {
                 const text = try sdk.Module.main().text();
                 // The tail's flag for being seen goes up only past the gauge, and the gauge doesn't fill
                 try common.patchTweak(ctx, .{ .id = "tailing_stealth", .title = "Tailing without being seen", .section = sections.field }, &.{
-                    .{ .at = text.scan("tailing: seen", "76 ?? 48 C7 87 ?? ?? ?? ?? ?? ?? ?? ?? 41 0F 28 F2"), .bytes = &.{0xEB}, .expect = "76" },
-                    .{ .at = text.scan("tailing: gauge", "F3 0F 5F FE 0F 28 B4 24 ?? ?? ?? ?? F3 0F 11 BF"), .bytes = &.{ 0xEB, 0x02 }, .expect = "F3 0F 5F FE" },
+                    .{ .at = text.scan("tailing: seen", "76 ?? 48 C7 87 ?? ?? ?? ?? ?? ?? ?? ?? 41 0F 28 F2").unwrap(), .bytes = &.{0xEB}, .expect = "76" },
+                    .{ .at = text.scan("tailing: gauge", "F3 0F 5F FE 0F 28 B4 24 ?? ?? ?? ?? F3 0F 11 BF").unwrap(), .bytes = &.{ 0xEB, 0x02 }, .expect = "F3 0F 5F FE" },
                 });
+            }
+            if (ed8) {
+                try common.jumpTweak(ctx, .{ .id = "stealth", .title = "Enemies don't notice you", .section = sections.field }, G.Patches.addresses.noticed());
+                try common.jumpTweak(ctx, .{ .id = "no_encounters", .title = "Touching enemies doesn't start a battle", .section = sections.field }, G.Patches.addresses.touched());
             }
             if (has_laser) {
                 self.laser = try sdk.hooks.hook(FioSneaking, .laserHit, laserDetour, self);

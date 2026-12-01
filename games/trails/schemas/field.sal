@@ -84,7 +84,7 @@ struct Party {
     // Joins at the back, or wherever `flags` puts them. False if they're in it already.
     [Kai: Sig("40 55 57 41 56 48 83 EC ?? 45 8B F0"),
      Kuro2: Sig("48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 44 8B 89"),
-     Sora1: Sig("48 89 5C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 41 8B F0 8B"), Sora2: Sig("48 89 5C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 41 8B F0 8B")]
+     Sora1: Sig("48 89 5C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 41 8B F0 8B"), Sora2: Sig("E8 ?? ?? ?? ?? 89 7C 24 ?? 4C 8D 0D", Rip)]
     bool add(u32 chrid, u32 flags);
 
     // Joins at `index`, or where `add` would put them for -1. Someone already in it moves there and
@@ -99,7 +99,7 @@ struct Party {
 
     // Takes out the slot at `at`, moving the rest up. Kuro2's scripts remove someone with it
     [Kuro2: Sig("E8 ?? ?? ?? ?? 8B 97 ?? ?? ?? ?? 41 F6 C7", Rip),
-     Sora1: Sig("48 89 5C 24 ?? 57 48 83 EC ?? 4C 8B 81 00 02 00 00"), Sora2: Sig("48 89 5C 24 ?? 57 48 83 EC ?? 4C 8B 81 00 02 00 00")]
+     Sora1: Sig("E8 ?? ?? ?? ?? 8B 97 ?? ?? ?? ?? 41 F6 C7", Rip), Sora2: Sig("E8 ?? ?? ?? ?? 8B 97 ?? ?? ?? ?? 41 F6 C7", Rip)]
     void erase(PartySlot* at);
 
     // Where they are, or -1
@@ -121,7 +121,7 @@ struct Party {
     // Locks them to reserve, out of the battle lineup, or unlocks them. Moves them to fit.
     [Kai: Sig("48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 33 FF 48 8B F1"),
      Kuro2: Sig("48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 33 FF 48 8B F1"),
-     Sora1: Sig("48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 48 8B F1 33 FF 44 8B DA 8B CF 44 8B 8E 08 02 00 00"), Sora2: Sig("48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 48 8B F1 33 FF 44 8B DA 8B CF 44 8B 8E 08 02 00 00")]
+     Sora1: Sig("48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 48 8B F1 33 FF 44 8B DA"), Sora2: Sig("48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 48 83 EC ?? 48 8B F1 33 FF 44 8B DA")]
     bool lockToReserve(u32 chrid, bool on);
 }
 
@@ -192,7 +192,7 @@ struct Fishing {
 
     // Each frame while reeling, where the meter's read
     [Only(Kuro2)]
-    [Sig("40 55 56 41 56 48 8D 6C 24 ?? 48 81 EC ?? ?? ?? ?? 44 0F 29 84 24")]
+    [Sig("40 55 56 41 56 48 8D 6C 24")]
     void updateMeter(f32 dt);
 }
 
@@ -204,4 +204,49 @@ struct FishingSpot {
     [Kai: Sig("E8 ?? ?? ?? ?? 44 8B E0 89 86", Rip),
      Kuro2: Sig("E8 ?? ?? ?? ?? 44 8B D0 89 87", Rip)]
     u32 pickFish(f32* size);
+}
+
+// Where the Ed8 games' field and minigame tweaks patch the game's code.
+[Only(Reverie, Cs4, Cs3, Cs2, Cs1)]
+struct Patches {
+    // The short jump into the handler for an enemy that's seen you, which "Enemies don't notice you"
+    // always takes past it
+    [Reverie: Sig("75 ?? 0F 28 CE 48 8B CB E8 ?? ?? ?? ?? E9 ?? ?? ?? ?? 8D 41"), Cs4: Sig("75 ?? 0F 28 CE 48 8B CB E8 ?? ?? ?? ?? E9 ?? ?? ?? ?? 8D 41"), Cs3: Sig("75 ?? 0F 28 CE 48 8B CB E8 ?? ?? ?? ?? E9 ?? ?? ?? ?? 8D 41"),
+     Cs2: Sig("75 ?? F3 0F 10 45 0C 51 8B CE F3 0F 11 04 24 E8 ?? ?? ?? ?? 5F 5E 8B E5 5D C2 08 00 83 F8 03 0F 84"),
+     Cs1: Sig("75 10 51 8B CE D9 1C 24 E8 ?? ?? ?? ?? E9 ?? ?? ?? ?? 83 F8 03 74")]
+    static u8 noticed;
+
+    // The short jump past starting a battle when an enemy touches you, which "Touching enemies doesn't
+    // start a battle" always takes
+    [Reverie: Sig("74 ?? F7 83 ?? ?? ?? ?? ?? ?? ?? ?? 76 ?? 48 8B 83"), Cs4: Sig("74 ?? F7 83 ?? ?? ?? ?? ?? ?? ?? ?? 76 ?? 48 8B 83"),
+     Cs3: Sig("78 ?? 83 F8 ?? 73 ?? 48 8B 87"),
+     Cs2: Sig("7C ?? 8B 8F ?? ?? ?? ?? F3 0F 10 81"),
+     Cs1: Sig("7C ?? B8 ?? ?? ?? ?? 66 39 86 ?? ?? ?? ?? 74")]
+    static u8 touched;
+
+    // `addss xmm1, [reg+0x200]`, where the fishing line's tension goes up, and where reeling it does
+    [Only(Reverie, Cs4)]
+    [Reverie: Sig("F3 0F 58 8B 00 02 00 00 F3 0F 11 74 24 ?? F3 0F 5D C1 F3 0F 11 83 00 02 00 00 F3 0F 10 40 40"),
+     Cs4: Sig("F3 0F 58 8F 00 02 00 00 F3 0F 5D C1 F3 0F 11 87 00 02 00 00 F3 0F 10 40 40")]
+    static u8 tension;
+
+    [Only(Reverie, Cs4)]
+    [Reverie: Sig("F3 0F 58 8B 00 02 00 00 F3 0F 11 74 24 ?? F3 0F 5D C1 F3 0F 11 83 00 02 00 00 F3 0F 10 40 3C"),
+     Cs4: Sig("F3 0F 58 8F 00 02 00 00 F3 0F 5D C1 F3 0F 11 87 00 02 00 00 F3 0F 10 40 3C")]
+    static u8 tension_reeling;
+
+    // Reverie's Mg15 timer counting down, `subss xmm0, xmm8`
+    [Only(Reverie)]
+    [Sig("F3 41 0F 5C C0 33 FF 0F 2F C8")]
+    static u8 beryl_timer;
+
+    // Reverie's field countdown for timed events counting down, `subsd xmm1, xmm0`
+    [Only(Reverie)]
+    [Sig("F2 0F 5C C8 F2 0F 2C F9")]
+    static u8 countdown;
+
+    // Reverie's Magical Girl score, the jump past topping it up to 99,999,999
+    [Only(Reverie)]
+    [Sig("76 07 BA FF E0 F5 05 2B D1 41 01 90")]
+    static u8 magical_score;
 }

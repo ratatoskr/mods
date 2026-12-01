@@ -26,6 +26,6 @@ struct GameMemory {
 [Only(Sora1, Sora2), Size(0x10)]
 struct GameHeap {
     // `size` bytes, which the game can free like any of its own. Null when it's out
-    [Sig("4C 8B DC 53 41 56 48 81 EC ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 60")]
+    [Sig("E8 ?? ?? ?? ?? 48 8B D8 48 8B 15", Rip)]
     usize alloc(usize size);
 }

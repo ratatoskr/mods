@@ -37,6 +37,8 @@ pub fn Minigames(comptime G: type) type {
                 },
                 else => {},
             }
+            if (comptime G.has(.Patches, .tension)) fishingTension(G, ctx) catch |err| log.err("No Line never snaps: {t}", .{err});
+            if (comptime G.has(.Patches, .beryl_timer)) reverieMinigames(G, ctx) catch |err| log.err("No minigame tweaks: {t}", .{err});
             if (has_fishing) {
                 self.one_hit.start(ctx) catch |err| log.err("No Catch in one hit: {t}", .{err});
                 self.pick_fish.start(ctx) catch |err| log.err("No Pick the fish: {t}", .{err});
@@ -49,14 +51,51 @@ fn garten(ctx: *sdk.Context, text: Text) !void {
     // Grim Garten's stage objectives, in the function that checks all three. Each skips the
     // count against what's needed and marks it done.
     try common.patchTweak(ctx, .{ .id = "garten_objectives", .title = "Stage objectives are always met", .section = sections.garten }, &.{
-        .{ .at = text.scan("garten: objective count", "7C ?? 41 C6 07 ?? 41 C6 45 ?? ?? E9 ?? ?? ?? ?? 83 F8"), .bytes = &.{ 0x90, 0x90 }, .expect = "7C" },
-        .{ .at = text.scan("garten: objective flags", "0F 8D ?? ?? ?? ?? E9 ?? ?? ?? ?? 83 F8 ?? 75 ?? 33 DB"), .bytes = &.{ 0x90, 0xE9 }, .expect = "0F 8D" },
-        .{ .at = text.scan("garten: objective enemies", "0F 8D ?? ?? ?? ?? E9 ?? ?? ?? ?? 8D 48 ?? 83 F9"), .bytes = &.{ 0x90, 0xE9 }, .expect = "0F 8D" },
-        .{ .at = text.scan("garten: objective value", "7C ?? 41 C6 07 ?? 41 C6 45 ?? ?? EB ?? BA ?? ?? ?? ?? 48 8B 0D"), .bytes = &.{ 0x90, 0x90 }, .expect = "7C" },
+        .{ .at = text.scan("garten: objective count", "7C ?? 41 C6 07 ?? 41 C6 45 ?? ?? E9 ?? ?? ?? ?? 83 F8").unwrap(), .bytes = &.{ 0x90, 0x90 }, .expect = "7C" },
+        .{ .at = text.scan("garten: objective flags", "0F 8D ?? ?? ?? ?? E9 ?? ?? ?? ?? 83 F8 ?? 75 ?? 33 DB").unwrap(), .bytes = &.{ 0x90, 0xE9 }, .expect = "0F 8D" },
+        .{ .at = text.scan("garten: objective enemies", "0F 8D ?? ?? ?? ?? E9 ?? ?? ?? ?? 8D 48 ?? 83 F9").unwrap(), .bytes = &.{ 0x90, 0xE9 }, .expect = "0F 8D" },
+        .{ .at = text.scan("garten: objective value", "7C ?? 41 C6 07 ?? 41 C6 45 ?? ?? EB ?? BA ?? ?? ?? ?? 48 8B 0D").unwrap(), .bytes = &.{ 0x90, 0x90 }, .expect = "7C" },
     });
     // A rank's mission counts up by one at a time to what's needed. This takes it all the way.
     try common.patchTweak(ctx, .{ .id = "garten_ranks", .title = "Rank missions done in one go", .section = sections.garten }, &.{
-        .{ .at = text.scan("garten: mission count", "45 0F 47 CA E8 ?? ?? ?? ?? 48 8B 7C 24 ?? 48 8B 5C 24"), .bytes = &.{ 0x90, 0x90, 0x90, 0x90 }, .expect = "45 0F 47 CA" },
+        .{ .at = text.scan("garten: mission count", "45 0F 47 CA E8 ?? ?? ?? ?? 48 8B 7C 24 ?? 48 8B 5C 24").unwrap(), .bytes = &.{ 0x90, 0x90, 0x90, 0x90 }, .expect = "45 0F 47 CA" },
+    });
+}
+
+/// The line's tension, both ways of reeling, held at 0.3 instead of added to, like the tables'
+/// Infinite Fishing Line Tension. The 0.3 is one already in the exe.
+fn fishingTension(comptime G: type, ctx: *sdk.Context) !void {
+    const rdata = try sdk.Module.main().section(".rdata");
+    const tenth3 = try rdata.scanFirst("fishing: 0.3", "9A 99 99 3E").unwrap();
+    const spots = [_]anyerror!usize{ G.Patches.addresses.tension(), G.Patches.addresses.tension_reeling() };
+    // movss xmm1, [rip+to 0.3], over addss xmm1, [reg+0x200], whichever register it is
+    var loads: [spots.len][8]u8 = undefined;
+    var expects: [spots.len][23]u8 = undefined;
+    var list: [spots.len]common.Spot = undefined;
+    for (spots, &loads, &expects, &list) |at, *load, *expect, *spot| {
+        const from = try at;
+        const was: *const [8]u8 = @ptrFromInt(from);
+        if (!std.mem.eql(u8, was[0..3], &.{ 0xF3, 0x0F, 0x58 }) or !std.mem.eql(u8, was[4..8], &.{ 0x00, 0x02, 0x00, 0x00 })) return error.NotTheAdd;
+        _ = std.fmt.bufPrint(expect, "{X:0>2} {X:0>2} {X:0>2} {X:0>2} {X:0>2} {X:0>2} {X:0>2} {X:0>2}", .{ was[0], was[1], was[2], was[3], was[4], was[5], was[6], was[7] }) catch unreachable;
+        load.* = .{ 0xF3, 0x0F, 0x10, 0x0D, 0, 0, 0, 0 };
+        const rel = std.math.cast(i32, @as(i64, @intCast(tenth3)) - @as(i64, @intCast(from + 8))) orelse return error.TooFar;
+        std.mem.writeInt(i32, load[4..8], rel, .little);
+        spot.* = .{ .at = from, .bytes = load, .expect = expect };
+    }
+    try common.patchTweak(ctx, .{ .id = "fishing_tension", .title = "Line never snaps", .section = sections.fishing }, &list);
+}
+
+/// Reverie's, like its table's.
+fn reverieMinigames(comptime G: type, ctx: *sdk.Context) !void {
+    try common.patchTweak(ctx, .{ .id = "beryl_timer", .title = "No timer in Beryl's game", .section = sections.minigames }, &.{
+        .{ .at = G.Patches.addresses.beryl_timer(), .bytes = &.{ 0x90, 0x90, 0x90, 0x90, 0x90 }, .expect = "F3 41 0F 5C C0" },
+    });
+    try common.patchTweak(ctx, .{ .id = "countdown", .title = "Countdowns don't run", .section = sections.minigames }, &.{
+        .{ .at = G.Patches.addresses.countdown(), .bytes = &.{ 0x90, 0x90, 0x90, 0x90 }, .expect = "F2 0F 5C C8" },
+    });
+    // A score's always topped up to 99,999,999
+    try common.patchTweak(ctx, .{ .id = "magical_girl", .title = "Magical Girl scores the most", .section = sections.minigames }, &.{
+        .{ .at = G.Patches.addresses.magical_score(), .bytes = &.{ 0x90, 0x90 }, .expect = "76 07" },
     });
 }
 
@@ -72,7 +111,7 @@ fn fishingExcellent(ctx: *sdk.Context, text: Text) !void {
     const rel: i32 = @intCast(@as(i64, @intCast(try excellent.unwrap())) - @as(i64, @intCast(from + 5)));
     std.mem.writeInt(i32, jump[1..5], rel, .little);
     try common.patchTweak(ctx, .{ .id = "fishing_excellent", .title = "Always Excellent", .section = sections.fishing }, &.{
-        .{ .at = timing, .bytes = &jump, .expect = "0F 86" },
+        .{ .at = timing.unwrap(), .bytes = &jump, .expect = "0F 86" },
     });
 }
 
@@ -85,29 +124,29 @@ fn fishingExcellentKuro2(ctx: *sdk.Context, text: Text) !void {
     var jump: [6]u8 = .{ 0xE9, 0, 0, 0, 0, 0x90 };
     std.mem.writeInt(i32, jump[1..5], rel + 1, .little);
     try common.patchTweak(ctx, .{ .id = "fishing_excellent", .title = "Always Excellent", .section = sections.fishing }, &.{
-        .{ .at = timing, .bytes = &jump, .expect = "0F 86" },
+        .{ .at = timing.unwrap(), .bytes = &jump, .expect = "0F 86" },
     });
 }
 
 fn fishingRank(ctx: *sdk.Context, text: Text) !void {
     // The size's chances, which skip straight to rank A's
     try common.patchTweak(ctx, .{ .id = "fishing_rank_a", .title = "Always rank A", .section = sections.fishing }, &.{
-        .{ .at = text.scan("fishing: size", "83 7C 02 ?? ?? 75 ?? 83 7C F5 ?? ?? 74 ?? 41 BB"), .bytes = &.{ 0xEB, 0x05 }, .expect = "83 7C 02" },
-        .{ .at = text.scan("fishing: big hit", "83 7C F5 ?? ?? 74 ?? 41 BB ?? ?? ?? ?? 41 BA ?? ?? ?? ?? F3 0F 10 A7"), .bytes = &.{ 0xEB, 0x05 }, .expect = "83 7C F5" },
+        .{ .at = text.scan("fishing: size", "83 7C 02 ?? ?? 75 ?? 83 7C F5 ?? ?? 74 ?? 41 BB").unwrap(), .bytes = &.{ 0xEB, 0x05 }, .expect = "83 7C 02" },
+        .{ .at = text.scan("fishing: big hit", "83 7C F5 ?? ?? 74 ?? 41 BB ?? ?? ?? ?? 41 BA ?? ?? ?? ?? F3 0F 10 A7").unwrap(), .bytes = &.{ 0xEB, 0x05 }, .expect = "83 7C F5" },
     });
 }
 
 fn hacking(ctx: *sdk.Context, text: Text) !void {
     // Hacking's done as soon as it starts
     try common.patchTweak(ctx, .{ .id = "instant_hacking", .title = "Instant hacking", .section = sections.misc }, &.{
-        .{ .at = text.scan("hacking: done", "80 B9 ?? ?? ?? ?? ?? 74 ?? 48 8B 89 ?? ?? ?? ?? 48 63 41"), .bytes = &.{ 0xEB, 0x07 }, .expect = "80 B9" },
+        .{ .at = text.scan("hacking: done", "80 B9 ?? ?? ?? ?? ?? 74 ?? 48 8B 89 ?? ?? ?? ?? 48 63 41").unwrap(), .bytes = &.{ 0xEB, 0x07 }, .expect = "80 B9" },
     });
 }
 
 fn achievements(ctx: *sdk.Context, text: Text) !void {
     // achievement::Manager::CheckUnlock, which then doesn't wait for each one's count
     try common.patchTweak(ctx, .{ .id = "achievements", .title = "Unlock achievements without their requirements", .section = sections.misc }, &.{
-        .{ .at = text.scan("achievements: count", "7D ?? 8B 53 ?? 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 85 C0"), .bytes = &.{0xEB}, .expect = "7D" },
+        .{ .at = text.scan("achievements: count", "7D ?? 8B 53 ?? 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 85 C0").unwrap(), .bytes = &.{0xEB}, .expect = "7D" },
     });
 }
 
