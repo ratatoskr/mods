@@ -1,6 +1,6 @@
 .{
     .name = .fdk,
-    .version = "0.0.0",
+    .version = "0.0.5",
     .dependencies = .{
         .wraith = .{
             .url = "git+https://github.com/ratatoskr/wraith#451c113996c3e3a41788b357d6f99d8334a48cf4",
