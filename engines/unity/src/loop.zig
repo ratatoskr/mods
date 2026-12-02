@@ -1,11 +1,10 @@
-//! Unity's player loop, the list of what it runs each frame on its main thread. Each step's native
-//! function is in it, so hooking one runs on the main thread at that point of every frame, whatever
-//! the render pipeline. Unity's engine call `PlayerLoop.GetCurrentPlayerLoopInternal` gives it as
-//! a flat array of `PlayerLoopSystemInternal`s, each step after the one it's in. That's there even
-//! in games whose build strips the C# `PlayerLoop` class, like Berseria.
+//! Unity's player loop: what its main thread runs each frame, so hooking a step's native function runs
+//! there every frame. From `PlayerLoop.GetCurrentPlayerLoopInternal`, which builds that strip the C#
+//! class still have. Unity 7's steps carry their type as a type handle.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
+const engine_ = @import("engine.zig");
 
 const W = sdk.api.wraith;
 const local = sdk.mem.Memory.local;
@@ -32,19 +31,20 @@ pub const Layout = struct {
 /// Where Unity keeps the native function for each of `steps`, like `PostLateUpdate/FinishFrameRendering`,
 /// or null for ones this Unity doesn't have. Blocks while the game's runtime looks.
 pub fn find(managed: W.Managed, comptime steps: []const []const u8) ![steps.len]?usize {
+    if (try engine_.generation(managed) == .entity) return findNative(managed, steps);
     for (namespaces, step_namespaces) |ns, step_ns| {
         var buf: [128]u8 = undefined;
-        const get = managed.icall(try std.fmt.bufPrint(&buf, "{s}.PlayerLoop", .{ns}), "GetCurrentPlayerLoopInternal") catch continue;
+        const get = engine_.lookup.icall(managed, try std.fmt.bufPrint(&buf, "{s}.PlayerLoop", .{ns}), "GetCurrentPlayerLoopInternal") catch continue;
         var sbuf: [128]u8 = undefined;
         const layout = try layoutOf(managed, try std.fmt.bufPrint(&sbuf, "{s}.PlayerLoopSystemInternal", .{ns}));
         var wants: [steps.len]usize = undefined;
         for (steps, &wants) |step, *want| {
             var tbuf: [128]u8 = undefined;
-            want.* = managed.typeObject(try std.fmt.bufPrint(&tbuf, "{s}.{s}", .{ step_ns, step })) catch 0;
+            want.* = engine_.lookup.typeObject(managed, try std.fmt.bufPrint(&tbuf, "{s}.{s}", .{ step_ns, step })) catch 0;
         }
         // It makes a C# array, so it runs where the runtime knows the thread. Nothing holds on to
         // it, so it's read straight away
-        const array = try managed.callNative(get);
+        const array = try engine_.lookup.callNative(managed, get);
         if (array == 0) return error.NoPlayerLoop;
         var out: [steps.len]?usize = undefined;
         for (wants, &out) |want, *o| o.* = if (want == 0) null else search(array, layout, want);
@@ -53,20 +53,53 @@ pub fn find(managed: W.Managed, comptime steps: []const []const u8) ![steps.len]
     return error.NoPlayerLoop;
 }
 
+/// Unity 7's `PlayerLoopSystemInternal_BLITTABLE`.
+const native_layout: Layout = .{ .size = 5 * word, .type = 0, .update_function = 2 * word };
+
+fn findNative(managed: W.Managed, comptime steps: []const []const u8) ![steps.len]?usize {
+    const at = try engine_.lookup.icall(managed, "UnityEngine.LowLevel.PlayerLoop", "GetCurrentPlayerLoopInternal_Injected");
+    var pending: u8 = 0;
+    var array: engine_.MarshalledArray = .{};
+    // IL2CPP's takes just the array
+    if (engine_.takesPending(managed, "UnityEngine.LowLevel.PlayerLoop", "GetCurrentPlayerLoopInternal_Injected") orelse true) {
+        const get: *const fn (*u8, *engine_.MarshalledArray) callconv(.c) void = @ptrFromInt(at);
+        get(&pending, &array);
+    } else {
+        const get: *const fn (*engine_.MarshalledArray) callconv(.c) void = @ptrFromInt(at);
+        get(&array);
+    }
+    defer array.deinit();
+    const items = @intFromPtr(array.items() orelse return error.NoPlayerLoop);
+    if (pending != 0) return error.NoPlayerLoop;
+    var out: [steps.len]?usize = undefined;
+    for (steps, &out) |step, *o| {
+        var buf: [128]u8 = undefined;
+        const want = engine_.lookup.typeHandle(managed, try std.fmt.bufPrint(&buf, "{s}.{s}", .{ step_namespaces[0], step })) catch 0;
+        o.* = if (want == 0) null else searchItems(items, @intCast(@max(array.size, 0)), native_layout, want);
+    }
+    return out;
+}
+
 fn layoutOf(managed: W.Managed, system: []const u8) !Layout {
-    const class = try managed.find(system);
+    var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+    defer arena.deinit();
+    const class = try engine_.lookup.find(arena.allocator(), managed, system);
     return .{
         .size = class.size - header,
-        .type = try managed.fieldOffset(system, "type") - header,
-        .update_function = try managed.fieldOffset(system, "updateFunction") - header,
+        .type = try engine_.lookup.fieldOffset(managed, system, "type") - header,
+        .update_function = try engine_.lookup.fieldOffset(managed, system, "updateFunction") - header,
     };
 }
 
 /// The `updateFunction` of the step in `array` whose type is `want`.
 pub fn search(array: usize, layout: Layout, want: usize) ?usize {
     const n = local.load(usize, array + array_length) catch return null;
+    return searchItems(array + array_items, n, layout, want);
+}
+
+fn searchItems(items: usize, n: usize, layout: Layout, want: usize) ?usize {
     for (0..@min(n, max_steps)) |i| {
-        const at = array + array_items + i * layout.size;
+        const at = items + i * layout.size;
         const t = local.load(usize, at + layout.type) catch return null;
         if (t != want) continue;
         const f = local.load(usize, at + layout.update_function) catch return null;

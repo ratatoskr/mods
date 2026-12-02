@@ -6,12 +6,62 @@
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
+const engine_ = @import("engine.zig");
 
 const W = sdk.api.wraith;
 const log = sdk.log.scoped(.unity);
 
-const SetScale = fn (f32) callconv(.c) void;
-const GetScale = fn () callconv(.c) f32;
+/// Unity's getter and setter, which take the pending-exception flag from Unity 7.
+fn Calls(comptime injected: bool) type {
+    return struct {
+        const Set = if (injected) fn (f32, *u8) callconv(.c) void else fn (f32) callconv(.c) void;
+        const Get = if (injected) fn (*u8) callconv(.c) f32 else fn () callconv(.c) f32;
+        const SetHook = sdk.hooks.FnHook(Set);
+        const GetHook = sdk.hooks.FnHook(Get);
+
+        set: SetHook,
+        get: GetHook,
+
+        fn callSet(f: *const Set, value: f32) void {
+            var pending: u8 = 0;
+            if (injected) f(value, &pending) else f(value);
+        }
+
+        fn callGet(f: *const Get) f32 {
+            var pending: u8 = 0;
+            return if (injected) f(&pending) else f();
+        }
+
+        fn hook(self: *Speed, set_at: usize, get_at: usize) !@This() {
+            const s = try sdk.hooks.createFnWith(Set, set_at, if (injected) onSetInjected else onSet, self, .{ .enabled = false });
+            errdefer s.destroy();
+            return .{ .set = s, .get = try sdk.hooks.createFnWith(Get, get_at, if (injected) onGetInjected else onGet, self, .{ .enabled = false }) };
+        }
+
+        fn onSet(self: *Speed, h: SetHook, value: f32) void {
+            self.game.store(@bitCast(value), .release);
+            h.original()(scaled(value, self.ourSpeed()));
+        }
+
+        fn onSetInjected(self: *Speed, h: SetHook, value: f32, pending: *u8) void {
+            self.game.store(@bitCast(value), .release);
+            h.original()(scaled(value, self.ourSpeed()), pending);
+        }
+
+        /// The game reading it gets its own.
+        fn onGet(self: *Speed, h: GetHook) f32 {
+            const g = self.game.load(.acquire);
+            return if (g == unknown) h.original()() else @bitCast(g);
+        }
+
+        fn onGetInjected(self: *Speed, h: GetHook, pending: *u8) f32 {
+            const g = self.game.load(.acquire);
+            return if (g == unknown) h.original()(pending) else @bitCast(g);
+        }
+    };
+}
+
+const Hooks = union(enum) { classic: Calls(false), injected: Calls(true) };
 
 /// Unity won't go past it.
 const max_scale = 100;
@@ -21,10 +71,9 @@ const unknown = std.math.maxInt(u32);
 pub const Speed = struct {
     /// On the game's speed. Gets 1 as it's lost or let go.
     lease: ?sdk.Lease = null,
-    set_hook: ?sdk.hooks.FnHook(SetScale) = null,
+    hooks: ?Hooks = null,
     /// Unity's setter itself, for putting the game's back
     set_at: usize = 0,
-    get_hook: ?sdk.hooks.FnHook(GetScale) = null,
     /// Ours, as f64 bits, from Wraith on any thread
     ours: sdk.atomic.Value(u64) = .init(@bitCast(@as(f64, 1))),
     /// Ours changed since the main thread last put it on
@@ -35,13 +84,16 @@ pub const Speed = struct {
     /// Blocks while the game's runtime looks, so not on the render thread. Fails if this Unity's
     /// missing the calls, and then the clocks do it.
     pub fn start(self: *Speed, managed: W.Managed, game: W.Game) !void {
-        const set_at = try managed.icall("UnityEngine.Time", "set_timeScale");
-        self.set_at = set_at;
-        const get_at = try managed.icall("UnityEngine.Time", "get_timeScale");
+        const time = "UnityEngine.Time";
         // On once it holds the speed, which may be straight away
-        self.set_hook = try sdk.hooks.createFnWith(SetScale, set_at, onSet, self, .{ .enabled = false });
+        if (engine_.lookup.icall(managed, time, "set_timeScale_Injected")) |set_at| {
+            self.set_at = set_at;
+            self.hooks = .{ .injected = try .hook(self, set_at, try engine_.lookup.icall(managed, time, "get_timeScale_Injected")) };
+        } else |_| {
+            self.set_at = try engine_.lookup.icall(managed, time, "set_timeScale");
+            self.hooks = .{ .classic = try .hook(self, self.set_at, try engine_.lookup.icall(managed, time, "get_timeScale")) };
+        }
         errdefer self.destroyHooks();
-        self.get_hook = try sdk.hooks.createFnWith(GetScale, get_at, onGet, self, .{ .enabled = false });
         self.lease = .{ .object = try game.claimSpeed(.init(self, changed), .init(self, leaseChanged)) };
     }
 
@@ -50,7 +102,7 @@ pub const Speed = struct {
     /// Unity's own setter, not the hook's copy of it, which Wraith may have taken out already. If the
     /// hook's still in, ours is 1 by then, so it passes the game's straight through.
     pub fn stop(self: *Speed) void {
-        if (self.set_hook == null) return;
+        if (self.hooks == null) return;
         self.putBack();
         self.destroyHooks();
     }
@@ -61,14 +113,22 @@ pub const Speed = struct {
         if (held) {
             // The game may have set it while we weren't looking
             self.game.store(unknown, .release);
-            if (self.set_hook) |h| h.enable() catch |err| log.warn("Can't hook Unity's time scale again: {t}", .{err});
-            if (self.get_hook) |h| h.enable() catch {};
+            if (self.hooks) |hs| switch (hs) {
+                inline else => |h| {
+                    h.set.enable() catch |err| log.warn("Can't hook Unity's time scale again: {t}", .{err});
+                    h.get.enable() catch {};
+                },
+            };
             self.dirty.store(true, .release);
             return;
         }
         self.putBack();
-        if (self.set_hook) |h| h.disable() catch {};
-        if (self.get_hook) |h| h.disable() catch {};
+        if (self.hooks) |hs| switch (hs) {
+            inline else => |h| {
+                h.set.disable() catch {};
+                h.get.disable() catch {};
+            },
+        };
     }
 
     /// The game's own time scale, through Unity's setter. A plain value, so any thread.
@@ -77,17 +137,19 @@ pub const Speed = struct {
         self.ours.store(@bitCast(@as(f64, 1)), .release);
         self.dirty.store(false, .release);
         const g = self.game.load(.acquire);
-        if (g != unknown and was != 1) {
-            const set: *const SetScale = @ptrFromInt(self.set_at);
-            set(@bitCast(g));
-        }
+        if (g != unknown and was != 1) if (self.hooks) |hs| switch (hs) {
+            inline else => |h| @TypeOf(h).callSet(@ptrFromInt(self.set_at), @bitCast(g)),
+        };
     }
 
     fn destroyHooks(self: *Speed) void {
-        if (self.set_hook) |h| h.destroy();
-        if (self.get_hook) |h| h.destroy();
-        self.set_hook = null;
-        self.get_hook = null;
+        if (self.hooks) |hs| switch (hs) {
+            inline else => |h| {
+                h.set.destroy();
+                h.get.destroy();
+            },
+        };
+        self.hooks = null;
     }
 
     /// From Wraith, any thread. The main thread puts it on.
@@ -103,24 +165,15 @@ pub const Speed = struct {
 
     /// Main thread, once a frame.
     pub fn apply(self: *Speed) void {
-        const set = self.set_hook orelse return;
-        const get = self.get_hook orelse return;
-        // Before we've set it, what's there is the game's
-        if (self.game.load(.acquire) == unknown) self.game.store(@bitCast(get.original()()), .release);
-        if (!self.dirty.swap(false, .acq_rel)) return;
-        set.original()(scaled(@bitCast(self.game.load(.acquire)), self.ourSpeed()));
-    }
-
-    /// The game setting it, on the main thread.
-    fn onSet(self: *Speed, hook: sdk.hooks.FnHook(SetScale), value: f32) void {
-        self.game.store(@bitCast(value), .release);
-        hook.original()(scaled(value, self.ourSpeed()));
-    }
-
-    /// The game reading it gets its own.
-    fn onGet(self: *Speed, hook: sdk.hooks.FnHook(GetScale)) f32 {
-        const g = self.game.load(.acquire);
-        return if (g == unknown) hook.original()() else @bitCast(g);
+        switch (self.hooks orelse return) {
+            inline else => |h| {
+                const C = @TypeOf(h);
+                // Before we've set it, what's there is the game's
+                if (self.game.load(.acquire) == unknown) self.game.store(@bitCast(C.callGet(h.get.original())), .release);
+                if (!self.dirty.swap(false, .acq_rel)) return;
+                C.callSet(h.set.original(), scaled(@bitCast(self.game.load(.acquire)), self.ourSpeed()));
+            },
+        }
     }
 };
 

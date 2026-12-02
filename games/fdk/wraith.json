@@ -3,7 +3,7 @@
   "id": "fdk",
   "kind": "plugin",
   "version": "0.0.6",
-  "apiVersion": 3,
+  "apiVersion": 1,
   "provider": "native",
   "title": "Falcom FDK Support",
   "summary": "Support for games on Falcom's FDK engine: Trails through Daybreak, Trails beyond the Horizon, the Trails in the Sky remakes and Ys X.",

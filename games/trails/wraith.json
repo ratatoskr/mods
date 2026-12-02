@@ -3,7 +3,7 @@
   "id": "trails",
   "kind": "plugin",
   "version": "0.0.28",
-  "apiVersion": 3,
+  "apiVersion": 1,
   "provider": "native",
   "title": "Trails Tweaks",
   "summary": "A collection of tweaks for the 3D Trails games.",

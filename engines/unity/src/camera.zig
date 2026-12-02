@@ -10,7 +10,7 @@ const schema = @import("schema").Unity;
 
 const engine_ = @import("engine.zig");
 const Engine = engine_.Engine;
-const Object = @import("engine.zig").Object;
+const Handle = engine_.Handle;
 const scene_ = @import("scene.zig");
 const Scene = scene_.Scene;
 
@@ -24,19 +24,19 @@ const log = sdk.log.scoped(.unity);
 
 /// Unity's calls for which camera draws to the screen. Main thread only.
 const ViewCalls = struct {
-    get_enabled: *const fn (*Object) callconv(.c) bool,
-    set_enabled: *const fn (*Object, bool) callconv(.c) void,
+    get_enabled: *const fn (Handle) callconv(.c) bool,
+    set_enabled: *const fn (Handle, bool) callconv(.c) void,
     /// Enabled, on a GameObject that's active
-    get_active: *const fn (*Object) callconv(.c) bool,
-    get_depth: *const fn (*Object) callconv(.c) f32,
-    set_depth: *const fn (*Object, f32) callconv(.c) void,
+    get_active: *const fn (Handle) callconv(.c) bool,
+    get_depth: *const fn (Handle) callconv(.c) f32,
+    set_depth: *const fn (Handle, f32) callconv(.c) void,
     /// Its `RenderTexture`, or null for the screen
-    get_target: *const fn (*Object) callconv(.c) ?*Object,
-    set_target: *const fn (*Object, ?*Object) callconv(.c) void,
+    get_target: *const fn (Handle) callconv(.c) Handle,
+    set_target: *const fn (Handle, Handle) callconv(.c) void,
     /// `CameraClearFlags`: 1 skybox, 2 a colour, 3 just depth, 4 nothing
-    get_clear: *const fn (*Object) callconv(.c) i32,
+    get_clear: *const fn (Handle) callconv(.c) i32,
     /// Which layers it draws, a bit each
-    get_mask: *const fn (*Object) callconv(.c) i32,
+    get_mask: *const fn (Handle) callconv(.c) i32,
 
     const names = .{
         .get_clear = .{ "UnityEngine.Camera", "get_clearFlags" },
@@ -53,36 +53,34 @@ const ViewCalls = struct {
 
 /// Unity's calls for adding a camera, and taking it away again. Main thread only.
 const MakeCalls = struct {
-    add_component: *const fn (*Object, *Object) callconv(.c) ?*Object,
+    add_component: *const fn (Handle, engine_.TypeArg) callconv(.c) Handle,
     /// Its settings and where it is, from another
-    copy_from: *const fn (*Object, *Object) callconv(.c) void,
-    game_object: *const fn (*Object) callconv(.c) ?*Object,
-    destroy: *const fn (*Object, f32) callconv(.c) void,
+    copy_from: *const fn (Handle, Handle) callconv(.c) void,
+    game_object: *const fn (Handle) callconv(.c) Handle,
+    destroy: *const fn (Handle, f32) callconv(.c) void,
 
     const names = .{
         .add_component = .{ "UnityEngine.GameObject", "Internal_AddComponentWithType", "AddComponent" },
         .copy_from = .{ "UnityEngine.Camera", "CopyFrom" },
-        .game_object = .{ "UnityEngine.Component", "get_gameObject" },
-        .destroy = .{ "UnityEngine.Object", "Destroy" },
+        .game_object = .{ "UnityEngine.Component", "get_gameObject", "GetGameObject" },
+        .destroy = .{ "UnityEngine.Object", "Destroy", "DestroyInternal" },
     };
 };
 
 /// A camera that's on screen because the player switched to it, and what it had before.
 const Shown = struct {
-    camera: *Object,
+    camera: Handle,
     enabled: bool,
     depth: f32,
-    texture: ?*Object = null,
+    texture: Handle = .none,
     /// On `texture`, while it's off the camera
     hold: u32 = 0,
 };
 
 /// One the player added, kept till the plugin stops.
 const Added = struct {
-    camera: *Object,
-    native: usize,
-    transform: *Object,
-    transform_native: usize,
+    camera: Handle,
+    transform: Handle,
     hold: u32,
     name: scene_.Name,
 };
@@ -125,8 +123,8 @@ pub const Camera = struct {
     view: ?ViewCalls = null,
     /// For adding one. Null if this Unity's missing them.
     make: ?MakeCalls = null,
-    /// `UnityEngine.Camera`'s `System.Type`, for adding one
-    camera_type: usize = 0,
+    /// `UnityEngine.Camera`, for adding one
+    camera_type: engine_.TypeArg = .none,
     asks: Asks = .{},
     // Main thread only from here down
     /// The game's own camera, as of the last frame it set it.
@@ -134,13 +132,13 @@ pub const Camera = struct {
     /// What we last put on the camera. Null while the game has it.
     wrote: ?Pose = null,
     /// The camera `game` and `wrote` are for.
-    steered: ?*Object = null,
+    steered: ?Handle = null,
     /// The one on screen, or null for the main camera.
-    active: ?*Object = null,
+    active: ?Handle = null,
     /// Every camera, as of Unity's last answer, which holds them till its next, and the added ones.
     found: std.ArrayList(scene_.Found) = .empty,
-    /// What's in Wraith's scene, by native object, so the ones gone come out.
-    listed: std.ArrayList(usize) = .empty,
+    /// What's in Wraith's scene, so the ones gone come out.
+    listed: std.ArrayList(Handle) = .empty,
     /// The one the player wants on screen, or 0 for the game's own.
     wanted: u64 = 0,
     shown: ?Shown = null,
@@ -170,8 +168,8 @@ pub const Camera = struct {
             log.debug("Can't add cameras, since this Unity's missing {s}", .{missing});
             break :blk null;
         };
-        self.camera_type = m.typeObject("UnityEngine.Camera") catch 0;
-        const can_add = self.make != null and self.camera_type != 0;
+        self.camera_type = engine_.typeArg(m, "UnityEngine.Camera") catch .none;
+        const can_add = self.make != null and self.camera_type != .none;
         sdk.scene.handle(.camera, if (can_add) sdk.scene.Add.init(self, onAdd) else null, sdk.scene.Rename.init(self, onRename), sdk.scene.Show.init(self, onShow));
         self.listing = true;
     }
@@ -179,8 +177,8 @@ pub const Camera = struct {
     pub fn deinit(self: *Camera) void {
         if (self.shown != null or self.added.items.len > 0) log.info("Unity's camera wasn't put back, since the plugin stopped without winding down", .{});
         if (self.managed) |m| {
-            if (self.shown) |s| if (s.hold != 0) m.release(s.hold);
-            for (self.added.items) |a| m.release(a.hold);
+            if (self.shown) |s| engine_.release(m, s.hold);
+            for (self.added.items) |a| engine_.release(m, a.hold);
         }
         self.shown = null;
         self.found.deinit(gpa);
@@ -210,8 +208,8 @@ pub const Camera = struct {
     }
 
     /// The camera to steer this frame: the one on screen, or else the main camera.
-    pub fn target(self: *const Camera) ?*Object {
-        return self.active orelse self.engine.main_camera();
+    pub fn target(self: *const Camera) ?Handle {
+        return self.active orelse engine_.some(self.engine.main_camera());
     }
 
     /// Main thread, once a frame before any camera renders. Does what the player asked, puts the
@@ -222,7 +220,7 @@ pub const Camera = struct {
         const s = scene orelse return;
         self.find(s);
         const asks = self.asks.take();
-        if (asks.add) self.add(s);
+        if (asks.add) self.add();
         if (asks.rename != 0) self.rename(s, asks.rename, asks.name.get());
         if (asks.show) |id| self.wanted = id;
         self.follow(self.wanted);
@@ -237,24 +235,24 @@ pub const Camera = struct {
         var i: usize = 0;
         while (i < self.added.items.len) {
             const a = self.added.items[i];
-            if (!s.alive(a.camera, a.native)) {
-                if (self.managed) |m| m.release(a.hold);
+            if (!engine_.alive(a.camera)) {
+                if (self.managed) |m| engine_.release(m, a.hold);
                 _ = self.added.swapRemove(i);
                 continue;
             }
             i += 1;
             if (self.isFound(a.camera)) continue;
-            self.found.append(gpa, .{ .object = a.camera, .native = a.native, .transform = a.transform, .transform_native = a.transform_native, .name = a.name, .position = .{} }) catch {};
+            self.found.append(gpa, .{ .object = a.camera, .transform = a.transform, .name = a.name, .position = .{} }) catch {};
         }
     }
 
-    fn isFound(self: *const Camera, camera: *Object) bool {
+    fn isFound(self: *const Camera, camera: Handle) bool {
         for (self.found.items) |f| if (f.object == camera) return true;
         return false;
     }
 
-    fn objectOf(self: *const Camera, native: u64) ?*Object {
-        for (self.found.items) |f| if (f.native == native) return f.object;
+    fn objectOf(self: *const Camera, id: u64) ?Handle {
+        for (self.found.items) |f| if (@intFromEnum(f.object) == id) return f.object;
         return null;
     }
 
@@ -263,14 +261,19 @@ pub const Camera = struct {
     /// texture that another camera shows, like pixel-art games do. Games that tag none get the
     /// deepest that's on, draws to the screen and starts it afresh, and draws more than UI, so
     /// overlays like a UI camera that only clears depth don't count.
-    fn onScreen(self: *const Camera) ?*Object {
+    fn onScreen(self: *const Camera) ?Handle {
         if (self.shown) |s| if (self.isFound(s.camera)) return s.camera;
-        if (self.engine.main_camera()) |main| return main;
+        if (engine_.some(self.engine.main_camera())) |main| return main;
         const calls = self.view orelse return null;
-        var best: ?*Object = null;
+        // Else one drawing into a texture some UI shows, like VRoid Studio's
+        return self.deepest(calls, true) orelse self.deepest(calls, false);
+    }
+
+    fn deepest(self: *const Camera, calls: ViewCalls, screen: bool) ?Handle {
+        var best: ?Handle = null;
         var depth: f32 = 0;
         for (self.found.items) |f| {
-            if (!seesWorld(calls, f.object)) continue;
+            if (!seesWorld(calls, f.object, screen)) continue;
             const d = calls.get_depth(f.object);
             if (best != null and d < depth) continue;
             best = f.object;
@@ -282,27 +285,31 @@ pub const Camera = struct {
     /// The layer Unity puts UI on.
     const ui_layer: i32 = 1 << 5;
 
-    fn seesWorld(calls: ViewCalls, camera: *Object) bool {
-        if (!calls.get_active(camera) or calls.get_target(camera) != null) return false;
+    /// Off the screen, it has to draw the Default layer, since other textures are for odd jobs.
+    fn seesWorld(calls: ViewCalls, camera: Handle, screen: bool) bool {
+        if (!calls.get_active(camera) or (calls.get_target(camera) != .none) == screen) return false;
         const clear = calls.get_clear(camera);
         if (clear != 1 and clear != 2) return false;
-        return calls.get_mask(camera) & ~ui_layer != 0;
+        const mask = calls.get_mask(camera);
+        return if (screen) mask & ~ui_layer != 0 else mask & default_layer != 0;
     }
 
-    /// What the player wants on screen: `native`, or the game's own for 0.
-    fn follow(self: *Camera, native: u64) void {
-        if (native != 0) return self.switchTo(native);
+    const default_layer: i32 = 1;
+
+    /// What the player wants on screen: `id`, or the game's own for 0.
+    fn follow(self: *Camera, id: u64) void {
+        if (id != 0) return self.switchTo(id);
         const calls = self.view orelse return;
         const s = self.shown orelse return;
         self.putBack(calls, s);
         self.shown = null;
     }
 
-    /// Puts the last one the player switched to back, then `native` on screen, unless it's there
+    /// Puts the last one the player switched to back, then `id` on screen, unless it's there
     /// once that's done.
-    fn switchTo(self: *Camera, native: u64) void {
+    fn switchTo(self: *Camera, id: u64) void {
         const calls = self.view orelse return;
-        const want = self.objectOf(native) orelse return;
+        const want = self.objectOf(id) orelse return;
         if (self.shown) |s| {
             if (s.camera == want) return;
             self.putBack(calls, s);
@@ -313,7 +320,7 @@ pub const Camera = struct {
     }
 
     /// Puts `want` on screen, and the last one back as it was. Null for the game's own.
-    fn showOnScreen(self: *Camera, want: ?*Object) void {
+    fn showOnScreen(self: *Camera, want: ?Handle) void {
         const calls = self.view orelse return;
         if (self.shown) |s| {
             if (s.camera == want) return;
@@ -323,11 +330,12 @@ pub const Camera = struct {
         const camera = want orelse return;
         var s: Shown = .{ .camera = camera, .enabled = calls.get_enabled(camera), .depth = calls.get_depth(camera) };
         // A texture comes off, so it draws to the screen. Held meanwhile, so the collector leaves it be
-        if (calls.get_target(camera)) |texture| {
+        const texture = calls.get_target(camera);
+        if (texture != .none) {
             const m = self.managed orelse return;
-            s.hold = m.hold(@intFromPtr(texture)) catch return;
+            s.hold = engine_.hold(m, texture);
             s.texture = texture;
-            calls.set_target(camera, null);
+            calls.set_target(camera, .none);
         }
         // Over every other camera, so it's what's seen
         var top = s.depth;
@@ -343,13 +351,13 @@ pub const Camera = struct {
         if (self.reachable(s.camera)) {
             calls.set_depth(s.camera, s.depth);
             if (!s.enabled) calls.set_enabled(s.camera, false);
-            if (s.texture) |t| calls.set_target(s.camera, t);
+            if (s.texture != .none) calls.set_target(s.camera, s.texture);
         }
-        if (s.hold != 0) if (self.managed) |m| m.release(s.hold);
+        if (self.managed) |m| engine_.release(m, s.hold);
     }
 
     /// A new camera where the view is, like the one on screen, off till the player switches to it.
-    fn add(self: *Camera, s: *Scene) void {
+    fn add(self: *Camera) void {
         const make = self.make orelse return;
         const view = self.view orelse return;
         const m = self.managed orelse return;
@@ -360,45 +368,43 @@ pub const Camera = struct {
             log.warn("Couldn't make a GameObject for a camera: {t}", .{err});
             return;
         };
-        if (made.object == 0) return;
-        const go: *Object = @ptrFromInt(made.object);
-        const camera = make.add_component(go, @ptrFromInt(self.camera_type)) orelse {
+        const go = engine_.handleOf(made.object);
+        if (go == .none) return;
+        const camera = make.add_component(go, self.camera_type);
+        if (camera == .none) {
             log.warn("Couldn't add a Camera to its GameObject", .{});
             make.destroy(go, 0);
             return;
-        };
+        }
         make.copy_from(camera, from);
         // Whatever the one it's like drew to, it's the screen's till it's switched to
-        view.set_target(camera, null);
+        view.set_target(camera, .none);
         view.set_enabled(camera, false);
-        const hold = m.hold(@intFromPtr(camera)) catch {
+        const transform = self.engine.transform(camera);
+        if (transform == .none) {
             make.destroy(go, 0);
             return;
-        };
-        const transform = self.engine.transform(camera) orelse {
-            m.release(hold);
-            make.destroy(go, 0);
-            return;
-        };
-        const added: Added = .{ .camera = camera, .native = s.nativeOf(camera), .transform = transform, .transform_native = s.nativeOf(transform), .hold = hold, .name = .init(name) };
+        }
+        const hold = engine_.hold(m, camera);
+        const added: Added = .{ .camera = camera, .transform = transform, .hold = hold, .name = .init(name) };
         self.added.append(gpa, added) catch {
-            m.release(hold);
+            engine_.release(m, hold);
             make.destroy(go, 0);
             return;
         };
-        self.found.append(gpa, .{ .object = camera, .native = added.native, .transform = transform, .transform_native = added.transform_native, .name = added.name, .position = .{} }) catch {};
+        self.found.append(gpa, .{ .object = camera, .transform = transform, .name = added.name, .position = .{} }) catch {};
     }
 
-    fn rename(self: *Camera, s: *Scene, native: u64, name: []const u8) void {
+    fn rename(self: *Camera, s: *Scene, id: u64, name: []const u8) void {
         const m = self.managed orelse return;
-        for (self.found.items) |*f| if (f.native == native) {
-            _ = m.invoke("UnityEngine.Object", "set_name", @intFromPtr(f.object), &.{.{ .kind = .text, .flag = false, .integer = 0, .number = 0, .text = name, .object = 0 }}) catch |err| {
+        for (self.found.items) |*f| if (@intFromEnum(f.object) == id) {
+            _ = engine_.invoke(m, "UnityEngine.Object", "set_name", f.object, &.{.{ .kind = .text, .flag = false, .integer = 0, .number = 0, .text = name, .object = 0 }}) catch |err| {
                 log.warn("Couldn't rename a camera: {t}", .{err});
                 return;
             };
             f.name = .init(name);
-            s.rename(f.native, f.transform_native, name);
-            for (self.added.items) |*a| if (a.native == native) {
+            s.rename(f.object, f.transform, name);
+            for (self.added.items) |*a| if (a.camera == f.object) {
                 a.name = .init(name);
             };
             return;
@@ -409,24 +415,14 @@ pub const Camera = struct {
     fn tell(self: *Camera) !void {
         const steering = self.target();
         for (self.found.items) |*f| {
-            sdk.scene.set(sdk.scene.camera(f.native), .{ .name = f.name.get() });
-            if (f.object != steering) publishView(self.engine, f.native, f.object);
+            sdk.scene.set(sdk.scene.camera(@intFromEnum(f.object)), .{ .name = f.name.get() });
+            if (f.object != steering) publishView(self.engine, @intFromEnum(f.object), f.object, .identity);
         }
-        for (self.listed.items) |native| {
-            if (!self.isListed(native)) sdk.scene.remove(sdk.scene.camera(native));
+        for (self.listed.items) |h| {
+            if (!self.isFound(h)) sdk.scene.remove(sdk.scene.camera(@intFromEnum(h)));
         }
         self.listed.clearRetainingCapacity();
-        for (self.found.items) |f| try self.listed.append(gpa, f.native);
-    }
-
-    fn isListed(self: *const Camera, native: usize) bool {
-        for (self.found.items) |f| if (f.native == native) return true;
-        return false;
-    }
-
-    fn isAdded(self: *const Camera, native: usize) bool {
-        for (self.added.items) |a| if (a.native == native) return true;
-        return false;
+        for (self.found.items) |f| try self.listed.append(gpa, f.object);
     }
 
     /// Main thread, as the plugin's about to stop: puts the game's camera back as it was, and takes
@@ -453,19 +449,19 @@ pub const Camera = struct {
             self.putBack(calls, s);
             self.shown = null;
         };
-        if (self.wrote != null) if (self.steered) |cam| if (self.reachable(cam)) if (self.engine.transform(cam)) |t| write(self.engine, cam, t, self.game);
+        if (self.wrote != null) if (self.steered) |cam| if (self.reachable(cam)) if (engine_.some(self.engine.transform(cam))) |t| write(self.engine, cam, t, self.game);
         self.wrote = null;
         if (self.make) |make| for (self.added.items) |a| {
-            if (make.game_object(a.camera)) |go| make.destroy(go, 0);
+            if (engine_.some(make.game_object(a.camera))) |go| make.destroy(go, 0);
         };
-        if (self.managed) |m| for (self.added.items) |a| m.release(a.hold);
+        if (self.managed) |m| for (self.added.items) |a| engine_.release(m, a.hold);
         self.added.clearRetainingCapacity();
         self.active = null;
         self.wanted = 0;
     }
 
     /// Main thread, as a camera's about to render.
-    pub fn steer(self: *Camera, camera: *Object) void {
+    pub fn steer(self: *Camera, camera: Handle) void {
         if (self.done) return;
         if (!self.held.load(.acquire)) {
             if (self.let_go.swap(false, .acq_rel)) self.letGo();
@@ -475,12 +471,12 @@ pub const Camera = struct {
     }
 
     /// `tools` is the free camera, or a stand-in for tests.
-    fn steerWith(self: *Camera, tools: anytype, camera: *Object) void {
+    fn steerWith(self: *Camera, tools: anytype, camera: Handle) void {
         const e = self.engine;
         // Not UI cameras, reflections and the like, only what's on screen
         if (self.target() != camera) return;
         if (self.steered != camera) self.handOver(camera);
-        const transform = e.transform(camera) orelse return;
+        const transform = engine_.some(e.transform(camera)) orelse return;
         const now = read(e, camera, transform);
         // Whatever's unchanged since we wrote it, the game didn't set, so its own is as it was.
         // Games often set where the camera is every frame but leave its fov alone
@@ -500,7 +496,7 @@ pub const Camera = struct {
             .fov = std.math.degreesToRadians(self.game.fov),
         };
         const before = state;
-        const id = self.idOf(camera);
+        const id = idOf(camera);
         sdk.game.setWorld(space);
         tools.steer(id, &state);
         if (std.meta.eql(state, before)) {
@@ -516,44 +512,41 @@ pub const Camera = struct {
 
     /// To another camera. The last one gets back what the game had on it, if it's still around,
     /// unless the player added it, which stays put.
-    fn handOver(self: *Camera, camera: *Object) void {
+    fn handOver(self: *Camera, camera: Handle) void {
         const e = self.engine;
         if (self.wrote != null) if (self.steered) |old| {
-            if (!self.isAddedCamera(old) and self.reachable(old)) if (e.transform(old)) |t| write(e, old, t, self.game);
+            if (!self.isAddedCamera(old) and self.reachable(old)) if (engine_.some(e.transform(old))) |t| write(e, old, t, self.game);
         };
         self.wrote = null;
         self.steered = camera;
     }
 
-    /// Its entity in Wraith's scene, its native object, so a cut to another tells the free camera to
-    /// carry on from there.
-    pub fn idOf(self: *const Camera, camera: *Object) u64 {
-        for (self.found.items) |f| if (f.object == camera) return f.native;
-        // Not listed, like without a list, which needs one that stays the same
-        return @intFromPtr(camera);
+    /// Its entity in Wraith's scene, so the free camera carries on from a cut to another.
+    pub fn idOf(camera: Handle) u64 {
+        return @intFromEnum(camera);
     }
 
-    fn isAddedCamera(self: *const Camera, camera: *Object) bool {
+    fn isAddedCamera(self: *const Camera, camera: Handle) bool {
         for (self.added.items) |a| if (a.camera == camera) return true;
         return false;
     }
 
     /// Still a camera Unity has, so it's safe to call on.
-    fn reachable(self: *const Camera, camera: *Object) bool {
+    fn reachable(self: *const Camera, camera: Handle) bool {
         if (self.engine.main_camera() == camera) return true;
         for (self.found.items) |f| if (f.object == camera) return true;
         return false;
     }
 };
 
-fn read(e: *const Engine, camera: *Object, transform: *Object) Pose {
+fn read(e: *const Engine, camera: Handle, transform: Handle) Pose {
     var pose: Pose = .{ .position = .{}, .rotation = .identity, .fov = e.get_fov(camera) };
     e.get_position(transform, &pose.position);
     e.get_rotation(transform, &pose.rotation);
     return pose;
 }
 
-fn write(e: *const Engine, camera: *Object, transform: *Object, pose: Pose) void {
+fn write(e: *const Engine, camera: Handle, transform: Handle, pose: Pose) void {
     e.set_position(transform, &pose.position);
     e.set_rotation(transform, &pose.rotation);
     e.set_fov(camera, pose.fov);
@@ -561,13 +554,14 @@ fn write(e: *const Engine, camera: *Object, transform: *Object, pose: Pose) void
 
 /// Main thread, once the free camera has had its say, so plugins drawing over the world, like posing
 /// and World's gizmo, see it the way it's drawn.
-pub fn publishView(e: *const Engine, entity: u64, camera: *Object) void {
+/// `screen` takes its clip space to the screen's, for one that doesn't fill the window.
+pub fn publishView(e: *const Engine, entity: u64, camera: Handle, screen: Mat4) void {
     var view: Mat4 = .identity;
     var projection: Mat4 = .identity;
     e.world_to_camera(camera, &view);
     e.projection(camera, &projection);
     const d3d = toD3d(view, projection);
-    sdk.scene.setCamera(entity, d3d.view, d3d.projection, .{ .fov = std.math.degreesToRadians(e.get_fov(camera)) });
+    sdk.scene.setCamera(entity, d3d.view, d3d.projection.mul(screen), .{ .fov = std.math.degreesToRadians(e.get_fov(camera)) });
 }
 
 /// Unity's world: Y up, left-handed, looking down +Z.
@@ -593,38 +587,38 @@ const testing = std.testing;
 const FakeGame = struct {
     var pose: Pose = .{ .position = .{ .x = 1 }, .rotation = .identity, .fov = 60 };
     var writes: u32 = 0;
-    const camera: *Object = @ptrFromInt(0x1000);
-    const transform: *Object = @ptrFromInt(0x2000);
+    const camera: Handle = @enumFromInt(0x1000);
+    const transform: Handle = @enumFromInt(0x2000);
 
-    fn mainCamera() callconv(.c) ?*Object {
+    fn mainCamera() callconv(.c) Handle {
         return camera;
     }
-    fn transformOf(_: *Object) callconv(.c) ?*Object {
+    fn transformOf(_: Handle) callconv(.c) Handle {
         return transform;
     }
-    fn getPosition(_: *Object, out: *Vec3) callconv(.c) void {
+    fn getPosition(_: Handle, out: *Vec3) callconv(.c) void {
         out.* = pose.position;
     }
-    fn setPosition(_: *Object, in: *const Vec3) callconv(.c) void {
+    fn setPosition(_: Handle, in: *const Vec3) callconv(.c) void {
         pose.position = in.*;
         writes += 1;
     }
-    fn getRotation(_: *Object, out: *Quat) callconv(.c) void {
+    fn getRotation(_: Handle, out: *Quat) callconv(.c) void {
         out.* = pose.rotation;
     }
-    fn setRotation(_: *Object, in: *const Quat) callconv(.c) void {
+    fn setRotation(_: Handle, in: *const Quat) callconv(.c) void {
         pose.rotation = in.*;
     }
-    fn getFov(_: *Object) callconv(.c) f32 {
+    fn getFov(_: Handle) callconv(.c) f32 {
         return pose.fov;
     }
-    fn setFov(_: *Object, fov: f32) callconv(.c) void {
+    fn setFov(_: Handle, fov: f32) callconv(.c) void {
         pose.fov = fov;
     }
     fn frameCount() callconv(.c) i32 {
         return 1;
     }
-    fn matrix(_: *Object, out: *Mat4) callconv(.c) void {
+    fn matrix(_: Handle, out: *Mat4) callconv(.c) void {
         out.* = .identity;
     }
 
@@ -706,7 +700,7 @@ test "a picked camera takes over, and the one before gets the game's back" {
     try testing.expectEqual(1, FakeGame.writes);
 
     // Picked, so the main camera's left alone
-    const other: *Object = @ptrFromInt(0x3000);
+    const other: Handle = @enumFromInt(0x3000);
     cam.active = other;
     try testing.expectEqual(other, cam.target().?);
     cam.steerWith(&tools, FakeGame.camera);
@@ -724,7 +718,7 @@ test "other cameras are left alone" {
     var cam: Camera = .{ .engine = &FakeGame.engine };
     var tools: FakeTools = .{ .on = true };
     FakeGame.writes = 0;
-    cam.steerWith(&tools, @ptrFromInt(0x3000));
+    cam.steerWith(&tools, @enumFromInt(0x3000));
     try testing.expectEqual(0, FakeGame.writes);
 }
 
@@ -763,40 +757,40 @@ test "Unity's camera goes to D3D's way round, landing in the same place" {
 
 /// Two cameras' enabled, depth and target, as Unity has them.
 const FakeView = struct {
-    const picked: *Object = @ptrFromInt(0x3000);
-    const other: *Object = @ptrFromInt(0x4000);
+    const picked: Handle = @enumFromInt(0x3000);
+    const other: Handle = @enumFromInt(0x4000);
     /// Deeper than both, drawing only UI over them
-    const ui: *Object = @ptrFromInt(0x6000);
+    const ui: Handle = @enumFromInt(0x6000);
     var enabled: bool = false;
     var depth: f32 = 0;
-    var texture: ?*Object = null;
+    var texture: Handle = .none;
 
-    fn getEnabled(_: *Object) callconv(.c) bool {
+    fn getEnabled(_: Handle) callconv(.c) bool {
         return enabled;
     }
-    fn setEnabled(_: *Object, on: bool) callconv(.c) void {
+    fn setEnabled(_: Handle, on: bool) callconv(.c) void {
         enabled = on;
     }
     /// The other one's always on
-    fn getActive(o: *Object) callconv(.c) bool {
+    fn getActive(o: Handle) callconv(.c) bool {
         return o != picked or enabled;
     }
-    fn getDepth(o: *Object) callconv(.c) f32 {
+    fn getDepth(o: Handle) callconv(.c) f32 {
         return if (o == picked) depth else if (o == ui) 10 else 5;
     }
-    fn getClear(o: *Object) callconv(.c) i32 {
+    fn getClear(o: Handle) callconv(.c) i32 {
         return if (o == ui) 3 else 1;
     }
-    fn getMask(o: *Object) callconv(.c) i32 {
+    fn getMask(o: Handle) callconv(.c) i32 {
         return if (o == ui) Camera.ui_layer else -1;
     }
-    fn setDepth(_: *Object, d: f32) callconv(.c) void {
+    fn setDepth(_: Handle, d: f32) callconv(.c) void {
         depth = d;
     }
-    fn getTarget(_: *Object) callconv(.c) ?*Object {
+    fn getTarget(_: Handle) callconv(.c) Handle {
         return texture;
     }
-    fn setTarget(_: *Object, t: ?*Object) callconv(.c) void {
+    fn setTarget(_: Handle, t: Handle) callconv(.c) void {
         texture = t;
     }
 
@@ -812,8 +806,8 @@ const FakeView = struct {
         .get_mask = getMask,
     };
 
-    fn noMain() callconv(.c) ?*Object {
-        return null;
+    fn noMain() callconv(.c) Handle {
+        return .none;
     }
 
     /// For a game that tags no main camera
@@ -823,8 +817,8 @@ const FakeView = struct {
         break :blk e;
     };
 
-    fn found(object: *Object) scene_.Found {
-        return .{ .object = object, .native = @intFromPtr(object), .transform = object, .transform_native = 1, .name = .init("Camera"), .position = .{} };
+    fn found(object: Handle) scene_.Found {
+        return .{ .object = object, .transform = object, .name = .init("Camera"), .position = .{} };
     }
 };
 
@@ -834,7 +828,7 @@ test "a picked camera goes on screen over the others, and back as it was after" 
     try cam.found.appendSlice(testing.allocator, &.{ FakeView.found(FakeView.other), FakeView.found(FakeView.picked) });
     FakeView.enabled = false;
     FakeView.depth = 0;
-    FakeView.texture = null;
+    FakeView.texture = .none;
 
     cam.showOnScreen(FakeView.picked);
     try testing.expect(FakeView.enabled);
@@ -849,7 +843,7 @@ test "a picked camera goes on screen over the others, and back as it was after" 
     try testing.expectEqual(null, cam.shown);
 
     // One that draws to a texture is left be without the game's runtime to hold it
-    FakeView.texture = @ptrFromInt(0x5000);
+    FakeView.texture = @enumFromInt(0x5000);
     cam.showOnScreen(FakeView.picked);
     try testing.expect(!FakeView.enabled);
     try testing.expectEqual(null, cam.shown);
@@ -861,17 +855,17 @@ test "the camera on screen is the deepest that's on and draws to the screen, and
     try cam.found.appendSlice(testing.allocator, &.{ FakeView.found(FakeView.other), FakeView.found(FakeView.picked) });
     FakeView.enabled = false;
     FakeView.depth = 0;
-    FakeView.texture = null;
+    FakeView.texture = .none;
 
     // The picked one's off, so it's the other
     try testing.expectEqual(FakeView.other, cam.onScreen().?);
 
-    cam.switchTo(@intFromPtr(FakeView.picked));
+    cam.switchTo(@intFromEnum(FakeView.picked));
     try testing.expectEqual(FakeView.picked, cam.onScreen().?);
     try testing.expectEqual(6, FakeView.depth);
 
     // Back to the game's own, which is on screen again once the picked one's put back
-    cam.switchTo(@intFromPtr(FakeView.other));
+    cam.switchTo(@intFromEnum(FakeView.other));
     try testing.expectEqual(null, cam.shown);
     try testing.expect(!FakeView.enabled);
     try testing.expectEqual(0, FakeView.depth);
@@ -888,10 +882,10 @@ test "a UI camera drawn over the world isn't the one on screen, however deep it 
     try cam.found.appendSlice(testing.allocator, &.{ FakeView.found(FakeView.ui), FakeView.found(FakeView.other), FakeView.found(FakeView.picked) });
     FakeView.enabled = false;
     FakeView.depth = 0;
-    FakeView.texture = null;
+    FakeView.texture = .none;
     try testing.expectEqual(FakeView.other, cam.onScreen().?);
     // Switched to, it's over the UI camera too, and counts
-    cam.switchTo(@intFromPtr(FakeView.picked));
+    cam.switchTo(@intFromEnum(FakeView.picked));
     try testing.expectEqual(11, FakeView.depth);
     try testing.expectEqual(FakeView.picked, cam.onScreen().?);
     cam.showOnScreen(null);
@@ -903,12 +897,12 @@ test "the game's main camera is the one on screen, even under a deeper one, till
     try cam.found.appendSlice(testing.allocator, &.{ FakeView.found(FakeView.other), FakeView.found(FakeGame.camera), FakeView.found(FakeView.picked) });
     FakeView.enabled = false;
     FakeView.depth = 0;
-    FakeView.texture = null;
+    FakeView.texture = .none;
     try testing.expectEqual(FakeGame.camera, cam.onScreen().?);
-    cam.switchTo(@intFromPtr(FakeView.picked));
+    cam.switchTo(@intFromEnum(FakeView.picked));
     try testing.expectEqual(FakeView.picked, cam.onScreen().?);
     // Back to the main camera, which needs nothing more
-    cam.switchTo(@intFromPtr(FakeGame.camera));
+    cam.switchTo(@intFromEnum(FakeGame.camera));
     try testing.expectEqual(null, cam.shown);
     try testing.expectEqual(FakeGame.camera, cam.onScreen().?);
 }
@@ -916,7 +910,7 @@ test "the game's main camera is the one on screen, even under a deeper one, till
 test "a camera the player added stays where it was put when the free camera leaves it" {
     var cam: Camera = .{ .engine = &FakeGame.engine };
     defer cam.added.deinit(testing.allocator);
-    try cam.added.append(testing.allocator, .{ .camera = FakeGame.camera, .native = 1, .transform = FakeGame.transform, .transform_native = 2, .hold = 0, .name = .init("Wraith camera 1") });
+    try cam.added.append(testing.allocator, .{ .camera = FakeGame.camera, .transform = FakeGame.transform, .hold = 0, .name = .init("Wraith camera 1") });
     var tools: FakeTools = .{ .on = true };
     FakeGame.pose = .{ .position = .{ .x = 1 }, .rotation = .identity, .fov = 60 };
     FakeGame.writes = 0;
@@ -924,7 +918,7 @@ test "a camera the player added stays where it was put when the free camera leav
     try testing.expectEqual(1, FakeGame.writes);
 
     // Off to another: nothing's written back to the added one, only the free camera's to the new one
-    const other: *Object = @ptrFromInt(0x3000);
+    const other: Handle = @enumFromInt(0x3000);
     cam.active = other;
     // Where the other one is, as the fake has one pose for both
     FakeGame.pose.position = .{ .x = 2 };

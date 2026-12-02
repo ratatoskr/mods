@@ -14,7 +14,7 @@ const schema = @import("schema").Unity;
 
 const engine_ = @import("engine.zig");
 const Engine = engine_.Engine;
-const Object = engine_.Object;
+const Handle = engine_.Handle;
 const scene_ = @import("scene.zig");
 const Scene = scene_.Scene;
 const Name = scene_.Name;
@@ -35,44 +35,45 @@ const default_meshes = 128;
 const max_climb = 64;
 /// Unity's weights go to 100, posing's to 1
 const unity_weight = 100;
-const word = @sizeOf(usize);
-const array_length = 3 * word;
-const array_items = 4 * word;
 
 /// Unity's engine calls for it, found like `Engine`'s.
 const Calls = struct {
-    parent: *const fn (*Object) callconv(.c) ?*Object,
-    /// A SkinnedMeshRenderer's bones, a `Transform[]`
-    bones: *const fn (*Object) callconv(.c) ?*Object,
-    get_local_position: *const fn (*Object, *Vec3) callconv(.c) void,
-    set_local_position: *const fn (*Object, *const Vec3) callconv(.c) void,
-    get_local_rotation: *const fn (*Object, *Quat) callconv(.c) void,
-    set_local_rotation: *const fn (*Object, *const Quat) callconv(.c) void,
-    get_local_scale: *const fn (*Object, *Vec3) callconv(.c) void,
-    set_local_scale: *const fn (*Object, *const Vec3) callconv(.c) void,
-    local_to_world: *const fn (*Object, *Mat4) callconv(.c) void,
+    parent: *const fn (Handle) callconv(.c) Handle,
+    /// A SkinnedMeshRenderer's bones, its Transforms
+    bones: *const fn (Handle) callconv(.c) engine_.List,
+    get_local_position: *const fn (Handle, *Vec3) callconv(.c) void,
+    set_local_position: *const fn (Handle, *const Vec3) callconv(.c) void,
+    get_local_rotation: *const fn (Handle, *Quat) callconv(.c) void,
+    set_local_rotation: *const fn (Handle, *const Quat) callconv(.c) void,
+    get_local_scale: *const fn (Handle, *Vec3) callconv(.c) void,
+    set_local_scale: *const fn (Handle, *const Vec3) callconv(.c) void,
+    local_to_world: *const fn (Handle, *Mat4) callconv(.c) void,
 
-    const names = .{
+    pub const names = .{
         .parent = .{ "UnityEngine.Transform", "GetParent", "get_parentInternal" },
         .bones = .{ "UnityEngine.SkinnedMeshRenderer", "get_bones" },
-        .get_local_position = .{ "UnityEngine.Transform", "get_localPosition_Injected", "INTERNAL_get_localPosition" },
-        .set_local_position = .{ "UnityEngine.Transform", "set_localPosition_Injected", "INTERNAL_set_localPosition" },
-        .get_local_rotation = .{ "UnityEngine.Transform", "get_localRotation_Injected", "INTERNAL_get_localRotation" },
-        .set_local_rotation = .{ "UnityEngine.Transform", "set_localRotation_Injected", "INTERNAL_set_localRotation" },
-        .get_local_scale = .{ "UnityEngine.Transform", "get_localScale_Injected", "INTERNAL_get_localScale" },
-        .set_local_scale = .{ "UnityEngine.Transform", "set_localScale_Injected", "INTERNAL_set_localScale" },
+        .get_local_position = .{ "UnityEngine.Transform", "get_localPosition_Injected", "INTERNAL_get_localPosition", "GetLocalPositionInternal_Injected" },
+        .set_local_position = .{ "UnityEngine.Transform", "set_localPosition_Injected", "INTERNAL_set_localPosition", "SetLocalPositionInternal_Injected" },
+        .get_local_rotation = .{ "UnityEngine.Transform", "get_localRotation_Injected", "INTERNAL_get_localRotation", "GetLocalRotationInternal_Injected" },
+        .set_local_rotation = .{ "UnityEngine.Transform", "set_localRotation_Injected", "INTERNAL_set_localRotation", "SetLocalRotationInternal_Injected" },
+        .get_local_scale = .{ "UnityEngine.Transform", "get_localScale_Injected", "INTERNAL_get_localScale", "GetLocalScaleInternal_Injected" },
+        .set_local_scale = .{ "UnityEngine.Transform", "set_localScale_Injected", "INTERNAL_set_localScale", "SetLocalScaleInternal_Injected" },
         .local_to_world = .{ "UnityEngine.Transform", "get_localToWorldMatrix_Injected", "INTERNAL_get_localToWorldMatrix" },
     };
+    /// IL2CPP's, for when it's stripped their metadata
+    pub const lists = .{ .bones = engine_.Back.ref };
 };
+
+/// Where transforms' own position, rotation and scale are, for the explorer too.
+pub const local_names = Calls.names;
 
 /// Unity's calls for blend shapes. Posing goes on without them if they aren't there.
 const ShapeCalls = struct {
-    shared_mesh: *const fn (*Object) callconv(.c) ?*Object,
-    count: *const fn (*Object) callconv(.c) i32,
-    /// A C# string
-    name: *const fn (*Object, i32) callconv(.c) ?*Object,
-    get_weight: *const fn (*Object, i32) callconv(.c) f32,
-    set_weight: *const fn (*Object, i32, f32) callconv(.c) void,
+    shared_mesh: *const fn (Handle) callconv(.c) Handle,
+    count: *const fn (Handle) callconv(.c) i32,
+    name: *const fn (Handle, i32) callconv(.c) engine_.Text,
+    get_weight: *const fn (Handle, i32) callconv(.c) f32,
+    set_weight: *const fn (Handle, i32, f32) callconv(.c) void,
 
     const names = .{
         .shared_mesh = .{ "UnityEngine.SkinnedMeshRenderer", "get_sharedMesh" },
@@ -89,7 +90,7 @@ pub const Local = struct {
     rotation: Quat,
     scale: Vec3,
 
-    fn read(c: *const Calls, t: *Object) Local {
+    fn read(c: *const Calls, t: Handle) Local {
         var l: Local = .{ .position = .{}, .rotation = .identity, .scale = .{} };
         c.get_local_position(t, &l.position);
         c.get_local_rotation(t, &l.rotation);
@@ -97,7 +98,7 @@ pub const Local = struct {
         return l;
     }
 
-    fn write(l: Local, c: *const Calls, t: *Object) void {
+    fn write(l: Local, c: *const Calls, t: Handle) void {
         c.set_local_position(t, &l.position);
         c.set_local_rotation(t, &l.rotation);
         c.set_local_scale(t, &l.scale);
@@ -125,43 +126,39 @@ pub const Local = struct {
 };
 
 /// A transform posed this frame, and the game's own, put back once the frame's drawn.
-const Written = struct { node: *Object, native: usize, game: Local };
+const Written = struct { node: Handle, game: Local };
 
 /// Likewise a blend shape, in Unity's weights.
-const WrittenShape = struct { renderer: *Object, native: usize, index: i32, game: f32 };
+const WrittenShape = struct { renderer: Handle, index: i32, game: f32 };
 
 /// One of a character's SkinnedMeshRenderers, held like its bones, and where its shapes are in the
 /// character's list.
 const Renderer = struct {
-    object: *Object,
-    native: usize,
+    object: Handle,
     hold: u32,
     name: Name,
     /// What the shapes were read from, so a new mesh gets them read again. -1 till they're read.
-    mesh_native: usize = 0,
+    mesh: Handle = .none,
     mesh_count: i32 = -1,
     first: u32 = 0,
     count: u32 = 0,
 };
 
-/// A character, in one of posing's slots. Its transforms are held through the game's runtime so the
-/// garbage collector leaves them be, and each is checked against its native one before it's used,
-/// in case Unity's destroyed it.
+/// A character in one of posing's slots. Its transforms are checked before use; before Unity 7 they're held.
 const Actor = struct {
     used: bool = false,
     /// It's kept by its skeleton's root, the first node
-    native: usize = 0,
+    key: Handle = .none,
     name: Name = .{},
     count: u32 = 0,
     /// Parents before children, the root first. Each grows to fit, and keeps its room when the slot's reused
-    nodes: []*Object = &.{},
-    natives: []usize = &.{},
+    nodes: []Handle = &.{},
     parents: []i32 = &.{},
     names: []Name = &.{},
     node_holds: []u32 = &.{},
-    /// What holds it, by its root, else 0, and the bone it's under
-    parent: usize = 0,
-    on: usize = 0,
+    /// What holds it, by its root, and the bone it's under
+    parent: Handle = .none,
+    on: Handle = .none,
     /// Like a body, its face and its lashes
     renderers: []Renderer = &.{},
     renderer_count: u32 = 0,
@@ -173,12 +170,12 @@ const Actor = struct {
     fn roomForBone(a: *Actor) bool {
         if (a.count < boneRoom(a)) return true;
         const n = @max(64, a.count * 2);
-        return grow(*Object, &a.nodes, n) and grow(usize, &a.natives, n) and grow(i32, &a.parents, n) and
-            grow(Name, &a.names, n) and grow(u32, &a.node_holds, n);
+        return grow(Handle, &a.nodes, n) and grow(i32, &a.parents, n) and grow(Name, &a.names, n) and
+            grow(u32, &a.node_holds, n);
     }
 
     fn boneRoom(a: *const Actor) usize {
-        return @min(a.nodes.len, a.natives.len, a.parents.len, a.names.len, a.node_holds.len);
+        return @min(a.nodes.len, a.parents.len, a.names.len, a.node_holds.len);
     }
 
     fn roomForRenderer(a: *Actor) bool {
@@ -193,7 +190,6 @@ const Actor = struct {
     fn clear(a: *Actor) void {
         a.* = .{
             .nodes = a.nodes,
-            .natives = a.natives,
             .parents = a.parents,
             .names = a.names,
             .node_holds = a.node_holds,
@@ -204,7 +200,6 @@ const Actor = struct {
 
     fn free(a: *Actor) void {
         gpa.free(a.nodes);
-        gpa.free(a.natives);
         gpa.free(a.parents);
         gpa.free(a.names);
         gpa.free(a.node_holds);
@@ -213,12 +208,12 @@ const Actor = struct {
         a.* = .{};
     }
 
-    fn root(a: *const Actor) *Object {
+    fn root(a: *const Actor) Handle {
         return a.nodes[0];
     }
 
-    fn find(a: *const Actor, native: usize) ?u32 {
-        for (a.natives[0..a.count], 0..) |n, i| if (n == native) return @intCast(i);
+    fn find(a: *const Actor, node: Handle) ?u32 {
+        for (a.nodes[0..a.count], 0..) |n, i| if (n == node) return @intCast(i);
         return null;
     }
 };
@@ -228,17 +223,14 @@ const Mesh = struct {
     /// On its bones array and its root, which keep them till they're held themselves
     holds: [2]u32,
     /// The SkinnedMeshRenderer, held by the scene's answer
-    renderer: *Object,
-    renderer_native: usize,
+    renderer: Handle,
     /// Its GameObject's
     name: Name,
     /// The mesh's own transform, which sits beside the skeleton under the model
-    transform: *Object,
-    bones: []*Object,
-    natives: []usize,
+    transform: Handle,
+    bones: []Handle,
     /// What's above all its bones, the bone at the top or what's over the ones at the top
-    root: *Object,
-    root_native: usize,
+    root: Handle,
     distance: f32,
     /// A MeshRenderer: one bone, its own object, no blend shapes
     plain: bool = false,
@@ -374,17 +366,17 @@ pub const Posing = struct {
             self.pick(found.items, plain.items);
         }
         // Holders first, so what they hold is read where it's posed
-        for (self.actors) |*a| if (a.used and a.parent == 0) self.pose(a, active);
-        for (self.actors) |*a| if (a.used and a.parent != 0) self.pose(a, active);
+        for (self.actors) |*a| if (a.used and a.parent == .none) self.pose(a, active);
+        for (self.actors) |*a| if (a.used and a.parent != .none) self.pose(a, active);
     }
 
     /// Main thread, once the frame's drawn: every pose and shape back as the game had them.
     pub fn restore(self: *Posing) void {
         const c = &self.calls;
-        for (self.written.items) |w| if (self.alive(w.node, w.native)) w.game.write(c, w.node);
+        for (self.written.items) |w| if (engine_.alive(w.node)) w.game.write(c, w.node);
         self.written.clearRetainingCapacity();
         if (self.shape_calls) |*sc| for (self.written_shapes.items) |w| {
-            if (self.alive(w.renderer, w.native)) sc.set_weight(w.renderer, w.index, w.game);
+            if (engine_.alive(w.renderer)) sc.set_weight(w.renderer, w.index, w.game);
         };
         self.written_shapes.clearRetainingCapacity();
     }
@@ -397,8 +389,8 @@ pub const Posing = struct {
 
         const e = self.engine;
         var eye: Vec3 = .{};
-        const seen = if (self.eye_camera) |c| c.target() else e.main_camera();
-        if (seen) |cam| if (e.transform(cam)) |t| e.get_position(t, &eye);
+        const seen = if (self.eye_camera) |c| c.target() else engine_.some(e.main_camera());
+        if (seen) |cam| if (engine_.some(e.transform(cam))) |t| e.get_position(t, &eye);
         const ByDistance = struct {
             fn lessThan(at: Vec3, x: scene_.Found, y: scene_.Found) bool {
                 return x.position.distance(at) < y.position.distance(at);
@@ -440,10 +432,10 @@ pub const Posing = struct {
         for (self.actors) |*actor| {
             if (!actor.used) continue;
             const still = for (chosen) |g| {
-                if (g.root.root_native == actor.native) break true;
+                if (g.root.root == actor.key) break true;
             } else false;
             if (still) continue;
-            if (self.alive(actor.root(), actor.native)) {
+            if (engine_.alive(actor.key)) {
                 var at: Vec3 = .{};
                 e.get_position(actor.root(), &at);
                 if (at.distance(eye) <= farthest) continue;
@@ -452,10 +444,10 @@ pub const Posing = struct {
         }
         for (chosen) |g| {
             const slot = for (self.actors) |*actor| {
-                if (actor.used and actor.native == g.root.root_native) break actor;
+                if (actor.used and actor.key == g.root.root) break actor;
             } else for (self.actors) |*actor| {
                 if (!actor.used) {
-                    self.build(actor, g.root.root, g.root.root_native, g.meshes);
+                    self.build(actor, g.root.root, g.meshes);
                     break actor;
                 }
             } else break;
@@ -522,49 +514,44 @@ pub const Posing = struct {
         };
     }
 
-    /// A transform and what's above it, by native, for telling what's under what.
-    fn above(self: *Posing, a: std.mem.Allocator, node: *Object, native: usize) ![]usize {
-        var out: std.ArrayList(usize) = .empty;
-        try out.append(a, native);
+    /// A transform and what's above it, for telling what's under what.
+    fn above(self: *Posing, a: std.mem.Allocator, node: Handle) ![]Handle {
+        var out: std.ArrayList(Handle) = .empty;
+        try out.append(a, node);
         var at = node;
         while (out.items.len < max_climb) {
-            at = self.calls.parent(at) orelse break;
-            try out.append(a, self.scene.nativeOf(at));
+            at = engine_.some(self.calls.parent(at)) orelse break;
+            try out.append(a, at);
         }
         return out.items;
     }
 
     /// A plain MeshRenderer as one bone. Only kept if it's held.
     fn plainMesh(self: *Posing, a: std.mem.Allocator, f: scene_.Found) !?Mesh {
-        if (!self.alive(f.object, f.native)) return null;
-        const bones = try a.alloc(*Object, 1);
-        const natives = try a.alloc(usize, 1);
+        if (!engine_.alive(f.object)) return null;
+        const bones = try a.alloc(Handle, 1);
         bones[0] = f.transform;
-        natives[0] = f.transform_native;
-        const hold = self.managed.hold(@intFromPtr(f.transform)) catch 0;
-        return .{ .holds = .{ hold, 0 }, .renderer = f.object, .renderer_native = f.native, .name = f.name, .transform = f.transform, .bones = bones, .natives = natives, .root = f.transform, .root_native = f.transform_native, .distance = 0, .plain = true };
+        const hold = engine_.hold(self.managed, f.transform);
+        return .{ .holds = .{ hold, 0 }, .renderer = f.object, .name = f.name, .transform = f.transform, .bones = bones, .root = f.transform, .distance = 0, .plain = true };
     }
 
     /// A SkinnedMeshRenderer's bones, in one ask. Null if it hasn't any.
     fn meshOf(self: *Posing, a: std.mem.Allocator, f: scene_.Found) !?Mesh {
-        if (!self.alive(f.object, f.native)) return null;
+        if (!engine_.alive(f.object)) return null;
         // On the stack, where the garbage collector sees it, till they're held
-        const array = self.calls.bones(f.object) orelse return null;
-        const n = std.mem.bytesToValue(usize, @as([*]const u8, @ptrFromInt(@intFromPtr(array) + array_length))[0..word]);
-        if (n == 0) return null;
+        const list = self.calls.bones(f.object);
+        defer list.deinit();
+        var all: std.ArrayList(Handle) = .empty;
+        try list.read(a, &all, std.math.maxInt(usize));
+        if (all.items.len == 0) return null;
         // Other asks can set the collector off, so it's held till the bones are
-        const hold = self.managed.hold(@intFromPtr(array)) catch 0;
+        const hold = list.hold(self.managed);
         errdefer self.release(hold);
-        const items: [*]const ?*Object = @ptrFromInt(@intFromPtr(array) + array_items);
-        const bones = try a.alloc(*Object, n);
-        const natives = try a.alloc(usize, n);
+        const bones = all.items;
         var count: usize = 0;
-        for (items[0..n]) |item| {
-            const b = item orelse continue;
-            const native = self.scene.nativeOf(b);
-            if (native == 0) continue;
+        for (all.items) |b| {
+            if (!engine_.alive(b)) continue;
             bones[count] = b;
-            natives[count] = native;
             count += 1;
         }
         if (count == 0) {
@@ -573,55 +560,49 @@ pub const Posing = struct {
         }
         // What's above all of them: the one whose parent isn't another of its bones, or what's over
         // all of those when there's more than one, like a rig's root that isn't a bone itself
-        var top: ?*Object = null;
+        var top: ?Handle = null;
         for (bones[0..count]) |b| {
-            const parent = self.calls.parent(b) orelse {
+            const parent = engine_.some(self.calls.parent(b)) orelse {
                 top = if (top) |t| self.commonAbove(t, b) orelse t else b;
                 continue;
             };
-            if (std.mem.indexOfScalar(usize, natives[0..count], self.scene.nativeOf(parent)) != null) continue;
+            if (std.mem.indexOfScalar(Handle, bones[0..count], parent) != null) continue;
             top = if (top) |t| self.commonAbove(t, b) orelse t else b;
         }
         const root = top orelse bones[0];
-        const root_native = self.scene.nativeOf(root);
         // It may not be one of the bones, so it's held too
-        const root_hold = self.managed.hold(@intFromPtr(root)) catch 0;
-        return .{ .holds = .{ hold, root_hold }, .renderer = f.object, .renderer_native = f.native, .name = f.name, .transform = f.transform, .bones = bones[0..count], .natives = natives[0..count], .root = root, .root_native = root_native, .distance = 0 };
+        const root_hold = engine_.hold(self.managed, root);
+        return .{ .holds = .{ hold, root_hold }, .renderer = f.object, .name = f.name, .transform = f.transform, .bones = bones[0..count], .root = root, .distance = 0 };
     }
 
     /// The nearest transform both are, or are under. Null if they're in different trees.
-    fn commonAbove(self: *Posing, x: *Object, y: *Object) ?*Object {
-        var xs: [max_climb]usize = undefined;
-        var objects: [max_climb]*Object = undefined;
+    fn commonAbove(self: *Posing, x: Handle, y: Handle) ?Handle {
+        var xs: [max_climb]Handle = undefined;
         var n: usize = 0;
-        var at: ?*Object = x;
-        while (at) |t| : (at = self.calls.parent(t)) {
+        var at: ?Handle = x;
+        while (at) |t| : (at = engine_.some(self.calls.parent(t))) {
             if (n == xs.len) break;
-            xs[n] = self.scene.nativeOf(t);
-            objects[n] = t;
+            xs[n] = t;
             n += 1;
         }
         at = y;
         var climbed: usize = 0;
-        while (at) |t| : (at = self.calls.parent(t)) {
-            if (std.mem.indexOfScalar(usize, xs[0..n], self.scene.nativeOf(t))) |i| return objects[i];
+        while (at) |t| : (at = engine_.some(self.calls.parent(t))) {
+            if (std.mem.indexOfScalar(Handle, xs[0..n], t)) |i| return xs[i];
             climbed += 1;
             if (climbed == max_climb) break;
         }
         return null;
     }
     /// The skeleton under `root`, from all its meshes' bones and what's between them, parents first.
-    fn build(self: *Posing, slot: *Actor, root: *Object, native: usize, meshes: []const *const Mesh) void {
+    fn build(self: *Posing, slot: *Actor, root: Handle, meshes: []const *const Mesh) void {
         slot.clear();
         slot.used = true;
-        slot.native = native;
-        _ = self.add(slot, root, native, -1);
-        if (meshes[0].plain) slot.name = meshes[0].name else {
-            const model = self.modelOf(root, meshes[0].transform);
-            slot.name = self.scene.nameOf(model, self.scene.nativeOf(model));
-        }
-        for (meshes) |m| for (m.bones, m.natives) |b, n| {
-            _ = self.join(slot, b, n);
+        slot.key = root;
+        _ = self.add(slot, root, -1);
+        if (meshes[0].plain) slot.name = meshes[0].name else slot.name = self.scene.nameOf(self.modelOf(root, meshes[0].transform));
+        for (meshes) |m| for (m.bones) |b| {
+            _ = self.join(slot, b);
         };
         if (self.shape_calls == null) return;
         for (meshes) |m| {
@@ -629,8 +610,7 @@ pub const Posing = struct {
             if (!slot.roomForRenderer()) break;
             slot.renderers[slot.renderer_count] = .{
                 .object = m.renderer,
-                .native = m.renderer_native,
-                .hold = self.managed.hold(@intFromPtr(m.renderer)) catch 0,
+                .hold = engine_.hold(self.managed, m.renderer),
                 .name = m.name,
             };
             slot.renderer_count += 1;
@@ -644,15 +624,14 @@ pub const Posing = struct {
         var stale = false;
         var kept: u32 = 0;
         for (a.renderers[0..a.renderer_count]) |r| {
-            if (!self.alive(r.object, r.native)) {
+            if (!engine_.alive(r.object)) {
                 self.release(r.hold);
                 stale = true;
                 continue;
             }
             const mesh = sc.shared_mesh(r.object);
-            const mesh_native = if (mesh) |m| self.scene.nativeOf(m) else 0;
-            const n = if (mesh) |m| sc.count(m) else 0;
-            if (mesh_native != r.mesh_native or n != r.mesh_count) stale = true;
+            const n = if (mesh != .none) sc.count(mesh) else 0;
+            if (mesh != r.mesh or n != r.mesh_count) stale = true;
             a.renderers[kept] = r;
             kept += 1;
         }
@@ -660,18 +639,19 @@ pub const Posing = struct {
         if (!stale) return;
 
         a.shape_count = 0;
-        var buf: [48]u8 = undefined;
+        var buf: [48 * 3]u8 = undefined;
         for (a.renderers[0..a.renderer_count]) |*r| {
             const mesh = sc.shared_mesh(r.object);
-            r.mesh_native = if (mesh) |m| self.scene.nativeOf(m) else 0;
-            r.mesh_count = if (mesh) |m| sc.count(m) else 0;
+            r.mesh = mesh;
+            r.mesh_count = if (mesh != .none) sc.count(mesh) else 0;
             r.first = a.shape_count;
             r.count = 0;
-            const m = mesh orelse continue;
+            if (mesh == .none) continue;
             const n: u32 = @intCast(@max(r.mesh_count, 0));
             while (r.count < n and a.roomForShape()) : (r.count += 1) {
-                const s = sc.name(m, @intCast(r.count));
-                a.shape_names[a.shape_count] = if (s) |text| .init(scene_.readString(@intFromPtr(text), &buf)) else .{};
+                const text = sc.name(mesh, @intCast(r.count));
+                defer text.deinit();
+                a.shape_names[a.shape_count] = .init(text.read(&buf));
                 a.shape_count += 1;
             }
         }
@@ -702,63 +682,60 @@ pub const Posing = struct {
             const index: i32 = @intCast(j);
             const game = s.weights_in[i] * unity_weight;
             sc.set_weight(r.object, index, s.weights[i] * unity_weight);
-            self.written_shapes.append(gpa, .{ .renderer = r.object, .native = r.native, .index = index, .game = game }) catch {};
+            self.written_shapes.append(gpa, .{ .renderer = r.object, .index = index, .game = game }) catch {};
         };
     }
 
     /// What both the skeleton and its mesh are under, like `mdlCommando`, to name it after. Else
     /// what the skeleton's under, or its root.
-    fn modelOf(self: *Posing, root: *Object, mesh: *Object) *Object {
-        var mesh_up: [max_climb]usize = undefined;
+    fn modelOf(self: *Posing, root: Handle, mesh: Handle) Handle {
+        var mesh_up: [max_climb]Handle = undefined;
         var n: usize = 0;
-        var at: ?*Object = mesh;
-        while (at) |t| : (at = self.calls.parent(t)) {
+        var at: ?Handle = mesh;
+        while (at) |t| : (at = engine_.some(self.calls.parent(t))) {
             if (n == mesh_up.len) break;
-            mesh_up[n] = self.scene.nativeOf(t);
+            mesh_up[n] = t;
             n += 1;
         }
-        at = self.calls.parent(root);
+        at = engine_.some(self.calls.parent(root));
         var climbed: usize = 0;
-        while (at) |t| : (at = self.calls.parent(t)) {
-            if (std.mem.indexOfScalar(usize, mesh_up[0..n], self.scene.nativeOf(t)) != null) return t;
+        while (at) |t| : (at = engine_.some(self.calls.parent(t))) {
+            if (std.mem.indexOfScalar(Handle, mesh_up[0..n], t) != null) return t;
             climbed += 1;
             if (climbed == max_climb) break;
         }
-        return self.calls.parent(root) orelse root;
+        return engine_.some(self.calls.parent(root)) orelse root;
     }
 
     /// Adds a bone, and anything between it and what's in already, so each is under its real parent.
     /// Null if it isn't under the root, or there's no room.
-    fn join(self: *Posing, slot: *Actor, bone: *Object, native: usize) ?u32 {
-        if (slot.find(native)) |i| return i;
-        var chain: [max_climb]struct { node: *Object, native: usize } = undefined;
+    fn join(self: *Posing, slot: *Actor, bone: Handle) ?u32 {
+        if (slot.find(bone)) |i| return i;
+        var chain: [max_climb]Handle = undefined;
         var len: usize = 0;
         var at = bone;
-        var at_native = native;
         const parent_index = while (len < max_climb) {
-            chain[len] = .{ .node = at, .native = at_native };
+            chain[len] = at;
             len += 1;
-            at = self.calls.parent(at) orelse return null;
-            at_native = self.scene.nativeOf(at);
-            if (slot.find(at_native)) |i| break i;
+            at = engine_.some(self.calls.parent(at)) orelse return null;
+            if (slot.find(at)) |i| break i;
         } else return null;
         // From the top down, so parents come first
         var parent: u32 = parent_index;
         while (len > 0) {
             len -= 1;
-            parent = self.add(slot, chain[len].node, chain[len].native, @intCast(parent)) orelse return null;
+            parent = self.add(slot, chain[len], @intCast(parent)) orelse return null;
         }
         return parent;
     }
 
-    fn add(self: *Posing, slot: *Actor, node: *Object, native: usize, parent: i32) ?u32 {
+    fn add(self: *Posing, slot: *Actor, node: Handle, parent: i32) ?u32 {
         if (!slot.roomForBone()) return null;
         const i = slot.count;
         slot.nodes[i] = node;
-        slot.natives[i] = native;
         slot.parents[i] = parent;
-        slot.names[i] = self.scene.nameOf(node, native);
-        slot.node_holds[i] = self.managed.hold(@intFromPtr(node)) catch 0;
+        slot.names[i] = self.scene.nameOf(node);
+        slot.node_holds[i] = engine_.hold(self.managed, node);
         slot.count += 1;
         return i;
     }
@@ -769,7 +746,7 @@ pub const Posing = struct {
         var n: u32 = 0;
         for (0..a.count) |i| {
             const p = a.parents[i];
-            const kept = self.alive(a.nodes[i], a.natives[i]) and (p < 0 or to[@intCast(p)] >= 0);
+            const kept = engine_.alive(a.nodes[i]) and (p < 0 or to[@intCast(p)] >= 0);
             if (!kept) {
                 to[i] = -1;
                 self.release(a.node_holds[i]);
@@ -778,7 +755,6 @@ pub const Posing = struct {
             to[i] = @intCast(n);
             a.nodes[n] = a.nodes[i];
             a.node_holds[n] = a.node_holds[i];
-            a.natives[n] = a.natives[i];
             a.names[n] = a.names[i];
             a.parents[n] = if (p < 0) -1 else to[@intCast(p)];
             n += 1;
@@ -788,12 +764,13 @@ pub const Posing = struct {
 
     /// A character, or an object if it's held.
     fn idOf(a: *const Actor) sdk.scene.Id {
-        return if (a.parent != 0) sdk.scene.object(a.native) else sdk.scene.character(a.native);
+        const id: u64 = @intFromEnum(a.key);
+        return if (a.parent != .none) sdk.scene.object(id) else sdk.scene.character(id);
     }
 
     /// What holds `a`, and the bone's name.
     fn holder(self: *Posing, a: *const Actor) ?struct { *Actor, []const u8 } {
-        for (self.actors) |*other| if (other.used and other.native == a.parent) {
+        for (self.actors) |*other| if (other.used and other.key == a.parent) {
             const b = other.find(a.on) orelse return null;
             return .{ other, other.names[b].get() };
         };
@@ -809,10 +786,10 @@ pub const Posing = struct {
     fn poseBones(self: *Posing, a: *Actor, active: bool) void {
         const c = &self.calls;
         const s = self.scratch;
-        if (!self.alive(a.root(), a.native)) {
+        if (!engine_.alive(a.root())) {
             return self.drop(a);
         }
-        for (a.nodes[0..a.count], a.natives[0..a.count]) |t, native| if (!self.alive(t, native)) {
+        for (a.nodes[0..a.count]) |t| if (!engine_.alive(t)) {
             self.dropDead(a);
             break;
         };
@@ -842,9 +819,9 @@ pub const Posing = struct {
         const id = idOf(a);
         // Where the player's moved it; what it holds follows
         var placed = to_world;
-        const moved = a.parent == 0 and self.service.place(id, &placed);
+        const moved = a.parent == .none and self.service.place(id, &placed);
         sdk.scene.setSkeleton(id, a.name.get(), placed, s.bones[0..count]);
-        if (a.parent != 0) if (self.holder(a)) |h| sdk.scene.setAttached(id, idOf(h[0]), h[1]);
+        if (a.parent != .none) if (self.holder(a)) |h| sdk.scene.setAttached(id, idOf(h[0]), h[1]);
         self.service.pose(id, &s.matrices[0]);
         hand.end();
         const write = zone_write.begin();
@@ -856,7 +833,7 @@ pub const Posing = struct {
 
         // The root's parent is outside the skeleton, so it's worked out from how the root was
         var root_parent: ?Mat4 = null;
-        for (a.nodes[0..count], a.natives[0..count], a.parents[0..count], 0..) |t, native, p, i| {
+        for (a.nodes[0..count], a.parents[0..count], 0..) |t, p, i| {
             if (std.meta.eql(s.matrices[i], s.input[i])) continue;
             const parent = if (p >= 0) s.matrices[@intCast(p)] else root_parent orelse blk: {
                 const root: Local = .read(c, a.nodes[0]);
@@ -868,14 +845,14 @@ pub const Posing = struct {
             // Under a posed bone but not posed itself
             if (want.near(game)) continue;
             want.write(c, t);
-            self.written.append(gpa, .{ .node = t, .native = native, .game = game }) catch {};
+            self.written.append(gpa, .{ .node = t, .game = game }) catch {};
         }
     }
 
     /// What its bones are relative to: what's over its skeleton, or its root at the top.
     fn frameOf(self: *Posing, a: *const Actor) Mat4 {
         var m: Mat4 = .identity;
-        self.calls.local_to_world(self.calls.parent(a.root()) orelse a.root(), &m);
+        self.calls.local_to_world(engine_.some(self.calls.parent(a.root())) orelse a.root(), &m);
         return m;
     }
 
@@ -887,11 +864,7 @@ pub const Posing = struct {
     }
 
     fn release(self: *Posing, hold: u32) void {
-        if (hold != 0) self.managed.release(hold);
-    }
-
-    fn alive(self: *const Posing, object: *Object, native: usize) bool {
-        return self.scene.alive(object, native);
+        engine_.release(self.managed, hold);
     }
 };
 
@@ -900,13 +873,13 @@ const Group = struct {
     root: *const Mesh,
     distance: f32,
     meshes: []const *const Mesh,
-    /// What holds it, by its root, else 0, and the bone it's under
-    parent: usize = 0,
-    on: usize = 0,
+    /// What holds it, by its root, and the bone it's under
+    parent: Handle = .none,
+    on: Handle = .none,
 };
 
 /// The mesh holding another, and the bone it's under.
-const Held = struct { mesh: usize, bone: usize };
+const Held = struct { mesh: usize, bone: Handle };
 
 /// Meshes go together when one's root is on, or under, another's bones or root, like hair on a head,
 /// or a glow skinned to the same bones as the body. The skeleton's root is the root that isn't under
@@ -917,35 +890,35 @@ fn groupMeshes(a: std.mem.Allocator, p: *Posing, meshes: []const Mesh) ![]Group 
     const held = try a.alloc(?Held, n);
     for (meshes, held, 0..) |*m, *h, j| {
         h.* = null;
-        const up = try p.above(a, m.transform, p.scene.nativeOf(m.transform));
+        const up = try p.above(a, m.transform);
         // A bone of another's, like a rigid part, is part of that
         const own_bone = for (meshes, 0..) |*other, i| {
-            if (i != j and !other.plain and std.mem.indexOfScalar(usize, other.natives, up[0]) != null) break true;
+            if (i != j and !other.plain and std.mem.indexOfScalar(Handle, other.bones, up[0]) != null) break true;
         } else false;
         if (own_bone) continue;
-        find: for (up[1..]) |native| for (meshes, 0..) |*other, i| {
-            if (i == j or other.root_native == m.root_native) continue;
-            if (std.mem.indexOfScalar(usize, other.natives, native) == null) continue;
-            h.* = .{ .mesh = i, .bone = native };
+        find: for (up[1..]) |node| for (meshes, 0..) |*other, i| {
+            if (i == j or other.root == m.root) continue;
+            if (std.mem.indexOfScalar(Handle, other.bones, node) == null) continue;
+            h.* = .{ .mesh = i, .bone = node };
             break :find;
         };
     }
-    const sets = try a.alloc(std.AutoHashMapUnmanaged(usize, void), n);
-    const ups = try a.alloc([]usize, n);
+    const sets = try a.alloc(std.AutoHashMapUnmanaged(Handle, void), n);
+    const ups = try a.alloc([]Handle, n);
     for (meshes, sets, ups) |*m, *set, *up| {
         set.* = .empty;
-        for (m.natives) |native| try set.put(a, native, {});
-        try set.put(a, m.root_native, {});
-        up.* = try p.above(a, m.root, m.root_native);
+        for (m.bones) |b| try set.put(a, b, {});
+        try set.put(a, m.root, {});
+        up.* = try p.above(a, m.root);
     }
     const group_of = try a.alloc(usize, n);
     for (group_of, 0..) |*g, i| g.* = i;
     for (0..n) |j| for (0..n) |i| {
         if (i == j) continue;
-        if (held[j] != null and meshes[i].root_native != meshes[j].root_native) continue;
+        if (held[j] != null and meshes[i].root != meshes[j].root) continue;
         if ((meshes[j].plain and held[j] == null) or (meshes[i].plain and held[i] == null)) continue;
-        const under = for (ups[j]) |native| {
-            if (sets[i].contains(native)) break true;
+        const under = for (ups[j]) |node| {
+            if (sets[i].contains(node)) break true;
         } else false;
         if (under) unite(group_of, i, j);
     };
@@ -961,8 +934,8 @@ fn groupMeshes(a: std.mem.Allocator, p: *Posing, meshes: []const Mesh) ![]Group 
         if (g.biggest == null or m.bones.len > g.biggest.?.bones.len) g.biggest = m;
         // Under a different root, like hair's under the body's
         const under = for (meshes, 0..) |*other, i| {
-            if (i == j or groupOf(group_of, i) != groupOf(group_of, j) or other.root_native == m.root_native) continue;
-            if (std.mem.indexOfScalar(usize, ups[j][1..], other.root_native) != null) break true;
+            if (i == j or groupOf(group_of, i) != groupOf(group_of, j) or other.root == m.root) continue;
+            if (std.mem.indexOfScalar(Handle, ups[j][1..], other.root) != null) break true;
         } else false;
         if (!under and (g.root == null or m.bones.len > g.root.?.bones.len)) g.root = m;
     }
@@ -975,7 +948,7 @@ fn groupMeshes(a: std.mem.Allocator, p: *Posing, meshes: []const Mesh) ![]Group 
         if (g.held) |h| {
             const by = &building[groupOf(group_of, h.mesh)];
             if (by.root orelse by.biggest) |r| {
-                group.parent = r.root_native;
+                group.parent = r.root;
                 group.on = h.bone;
             }
         }
@@ -1043,29 +1016,29 @@ const FakeUnity = struct {
             for (list, 0..) |b, i| self.bones.items[i] = b;
         }
 
-        fn obj(self: *Thing) *Object {
-            return @ptrCast(self);
+        fn obj(self: *Thing) Handle {
+            return @enumFromInt(@intFromPtr(self));
         }
     };
 
-    fn of(o: *Object) *Thing {
-        return @ptrCast(@alignCast(o));
+    fn of(o: Handle) *Thing {
+        return @ptrFromInt(@as(usize, @intCast(@intFromEnum(o))));
     }
 
-    fn name(o: *Object) callconv(.c) ?*Object {
-        return @ptrCast(&of(o).name);
+    fn name(o: Handle) callconv(.c) engine_.Text {
+        return .ofString(@intFromPtr(&of(o).name));
     }
 
-    fn parent(o: *Object) callconv(.c) ?*Object {
-        return if (of(o).parent) |p| p.obj() else null;
+    fn parent(o: Handle) callconv(.c) Handle {
+        return if (of(o).parent) |p| p.obj() else .none;
     }
 
-    fn bones(o: *Object) callconv(.c) ?*Object {
-        return @ptrCast(&of(o).bones);
+    fn bones(o: Handle) callconv(.c) engine_.List {
+        return .{ .kind = .objects, .at = @intFromPtr(&of(o).bones) };
     }
 
-    fn noCamera() callconv(.c) ?*Object {
-        return null;
+    fn noCamera() callconv(.c) Handle {
+        return .none;
     }
 };
 
@@ -1116,7 +1089,8 @@ test "characters are found from their meshes' bones, a body and its hair as one"
         .projection = undefined,
         .local_to_world = undefined,
     };
-    var scene: Scene = .{ .managed = .{}, .engine = &engine, .calls = .{ .find_objects = undefined, .name = FakeUnity.name }, .cached_ptr = FakeUnity.cached_ptr };
+    engine_.testClassic(FakeUnity.cached_ptr);
+    var scene: Scene = .{ .managed = .{}, .engine = &engine, .calls = .{ .name = FakeUnity.name }, .finder = .{} };
     defer scene.deinit();
     var calls: Calls = undefined;
     calls.parent = FakeUnity.parent;
@@ -1125,9 +1099,9 @@ test "characters are found from their meshes' bones, a body and its hair as one"
     var posing: Posing = .{ .service = undefined, .calls = calls, .shape_calls = null, .engine = &engine, .scene = &scene, .managed = .{}, .scratch = undefined, .actors = &actors };
 
     var found = [_]scene_.Found{
-        .{ .object = hair_mesh.obj(), .native = 4, .transform = hair_mesh.obj(), .transform_native = 4, .name = .init("Hair"), .position = .{ .x = 1 } },
-        .{ .object = prop.obj(), .native = 11, .transform = prop.obj(), .transform_native = 11, .name = .init("Lamp"), .position = .{ .x = 2 } },
-        .{ .object = body_mesh.obj(), .native = 3, .transform = body_mesh.obj(), .transform_native = 3, .name = .init("Body"), .position = .{ .x = 3 } },
+        .{ .object = hair_mesh.obj(), .transform = hair_mesh.obj(), .name = .init("Hair"), .position = .{ .x = 1 } },
+        .{ .object = prop.obj(), .transform = prop.obj(), .name = .init("Lamp"), .position = .{ .x = 2 } },
+        .{ .object = body_mesh.obj(), .transform = body_mesh.obj(), .name = .init("Body"), .position = .{ .x = 3 } },
     };
     posing.pick(&found, &.{});
 
@@ -1136,7 +1110,7 @@ test "characters are found from their meshes' bones, a body and its hair as one"
     try testing.expectEqual(2, used);
     const a = &actors[0];
     try testing.expectEqualStrings("Model", a.name.get());
-    try testing.expectEqual(6, a.native);
+    try testing.expectEqual(hips.obj(), a.key);
     const want = [_]struct { []const u8, i32 }{ .{ "Hips", -1 }, .{ "Spine", 0 }, .{ "Head", 1 }, .{ "HairRoot", 2 }, .{ "HairTip", 3 } };
     try testing.expectEqual(want.len, a.count);
     for (want, 0..) |w, i| {
@@ -1190,7 +1164,8 @@ test "a sword in a hand is its own, held by the hand's character on that bone" {
         .projection = undefined,
         .local_to_world = undefined,
     };
-    var scene: Scene = .{ .managed = .{}, .engine = &engine, .calls = .{ .find_objects = undefined, .name = FakeUnity.name }, .cached_ptr = FakeUnity.cached_ptr };
+    engine_.testClassic(FakeUnity.cached_ptr);
+    var scene: Scene = .{ .managed = .{}, .engine = &engine, .calls = .{ .name = FakeUnity.name }, .finder = .{} };
     defer scene.deinit();
     var calls: Calls = undefined;
     calls.parent = FakeUnity.parent;
@@ -1199,21 +1174,21 @@ test "a sword in a hand is its own, held by the hand's character on that bone" {
     var posing: Posing = .{ .service = undefined, .calls = calls, .shape_calls = null, .engine = &engine, .scene = &scene, .managed = .{}, .scratch = undefined, .actors = &actors };
 
     var found = [_]scene_.Found{
-        .{ .object = sword_mesh.obj(), .native = 8, .transform = sword_mesh.obj(), .transform_native = 8, .name = .init("SwordMesh"), .position = .{ .x = 1 } },
-        .{ .object = body_mesh.obj(), .native = 2, .transform = body_mesh.obj(), .transform_native = 2, .name = .init("Body"), .position = .{ .x = 2 } },
+        .{ .object = sword_mesh.obj(), .transform = sword_mesh.obj(), .name = .init("SwordMesh"), .position = .{ .x = 1 } },
+        .{ .object = body_mesh.obj(), .transform = body_mesh.obj(), .name = .init("Body"), .position = .{ .x = 2 } },
     };
     posing.pick(&found, &.{});
 
     var body: ?*Actor = null;
     var held: ?*Actor = null;
     for (&actors) |*a| if (a.used) {
-        if (a.native == 4) body = a else if (a.native == 9) held = a;
+        if (a.key == hips.obj()) body = a else if (a.key == blade.obj()) held = a;
     };
     try testing.expectEqual(3, body.?.count);
-    try testing.expectEqual(0, body.?.parent);
+    try testing.expectEqual(Handle.none, body.?.parent);
     try testing.expectEqual(3, held.?.count);
-    try testing.expectEqual(4, held.?.parent);
-    try testing.expectEqual(6, held.?.on);
+    try testing.expectEqual(hips.obj(), held.?.parent);
+    try testing.expectEqual(hand.obj(), held.?.on);
 }
 
 test "a plain sword in a hand is its own, as one bone, and a plain lamp nobody holds isn't" {
@@ -1250,7 +1225,8 @@ test "a plain sword in a hand is its own, as one bone, and a plain lamp nobody h
         .projection = undefined,
         .local_to_world = undefined,
     };
-    var scene: Scene = .{ .managed = .{}, .engine = &engine, .calls = .{ .find_objects = undefined, .name = FakeUnity.name }, .cached_ptr = FakeUnity.cached_ptr };
+    engine_.testClassic(FakeUnity.cached_ptr);
+    var scene: Scene = .{ .managed = .{}, .engine = &engine, .calls = .{ .name = FakeUnity.name }, .finder = .{} };
     defer scene.deinit();
     var calls: Calls = undefined;
     calls.parent = FakeUnity.parent;
@@ -1259,11 +1235,11 @@ test "a plain sword in a hand is its own, as one bone, and a plain lamp nobody h
     var posing: Posing = .{ .service = undefined, .calls = calls, .shape_calls = null, .engine = &engine, .scene = &scene, .managed = .{}, .scratch = undefined, .actors = &actors };
 
     var found = [_]scene_.Found{
-        .{ .object = body_mesh.obj(), .native = 2, .transform = body_mesh.obj(), .transform_native = 2, .name = .init("Body"), .position = .{ .x = 2 } },
+        .{ .object = body_mesh.obj(), .transform = body_mesh.obj(), .name = .init("Body"), .position = .{ .x = 2 } },
     };
     var plain = [_]scene_.Found{
-        .{ .object = sword.obj(), .native = 7, .transform = sword.obj(), .transform_native = 7, .name = .init("Sword"), .position = .{ .x = 1 } },
-        .{ .object = lamp.obj(), .native = 8, .transform = lamp.obj(), .transform_native = 8, .name = .init("Lamp"), .position = .{ .x = 1 } },
+        .{ .object = sword.obj(), .transform = sword.obj(), .name = .init("Sword"), .position = .{ .x = 1 } },
+        .{ .object = lamp.obj(), .transform = lamp.obj(), .name = .init("Lamp"), .position = .{ .x = 1 } },
     };
     posing.pick(&found, &plain);
 
@@ -1271,13 +1247,13 @@ test "a plain sword in a hand is its own, as one bone, and a plain lamp nobody h
     var held: ?*Actor = null;
     for (&actors) |*a| if (a.used) {
         used += 1;
-        if (a.native == 7) held = a;
+        if (a.key == sword.obj()) held = a;
     };
     try testing.expectEqual(2, used);
     try testing.expectEqual(1, held.?.count);
     try testing.expectEqualStrings("Sword", held.?.name.get());
-    try testing.expectEqual(4, held.?.parent);
-    try testing.expectEqual(6, held.?.on);
+    try testing.expectEqual(hips.obj(), held.?.parent);
+    try testing.expectEqual(hand.obj(), held.?.on);
 }
 
 test "a body and a glow on the same bones, with two tops under a root that isn't a bone, are one" {
@@ -1320,7 +1296,8 @@ test "a body and a glow on the same bones, with two tops under a root that isn't
         .projection = undefined,
         .local_to_world = undefined,
     };
-    var scene: Scene = .{ .managed = .{}, .engine = &engine, .calls = .{ .find_objects = undefined, .name = FakeUnity.name }, .cached_ptr = FakeUnity.cached_ptr };
+    engine_.testClassic(FakeUnity.cached_ptr);
+    var scene: Scene = .{ .managed = .{}, .engine = &engine, .calls = .{ .name = FakeUnity.name }, .finder = .{} };
     defer scene.deinit();
     var calls: Calls = undefined;
     calls.parent = FakeUnity.parent;
@@ -1329,8 +1306,8 @@ test "a body and a glow on the same bones, with two tops under a root that isn't
     var posing: Posing = .{ .service = undefined, .calls = calls, .shape_calls = null, .engine = &engine, .scene = &scene, .managed = .{}, .scratch = undefined, .actors = &actors };
 
     var found = [_]scene_.Found{
-        .{ .object = glow_mesh.obj(), .native = 3, .transform = glow_mesh.obj(), .transform_native = 3, .name = .init("Glow"), .position = .{ .x = 1 } },
-        .{ .object = body_mesh.obj(), .native = 2, .transform = body_mesh.obj(), .transform_native = 2, .name = .init("Body"), .position = .{ .x = 2 } },
+        .{ .object = glow_mesh.obj(), .transform = glow_mesh.obj(), .name = .init("Glow"), .position = .{ .x = 1 } },
+        .{ .object = body_mesh.obj(), .transform = body_mesh.obj(), .name = .init("Body"), .position = .{ .x = 2 } },
     };
     posing.pick(&found, &.{});
 

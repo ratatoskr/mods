@@ -8,7 +8,8 @@ const std = @import("std");
 const sdk = @import("wraith_sdk");
 const schema = @import("schema").Unity;
 
-const Engine = @import("engine.zig").Engine;
+const engine_ = @import("engine.zig");
+const Engine = engine_.Engine;
 const Camera = @import("camera.zig").Camera;
 const Render = @import("render.zig").Render;
 const Posing = @import("posing.zig").Posing;
@@ -114,7 +115,7 @@ pub const Plugin = struct {
             log.err("This Unity's missing {s}, so there's nothing to do", .{missing});
             return err;
         };
-        self.scene = Scene.init(&self.engine, managed, &missing) catch |err| blk: {
+        self.scene = Scene.init(self.ctx, &self.engine, managed, &missing) catch |err| blk: {
             log.warn("No finding objects or posing, since this Unity's missing {s}: {t}", .{ missing, err });
             break :blk null;
         };
@@ -139,7 +140,7 @@ pub const Plugin = struct {
             log.err("Can't tell when Unity renders: {t}", .{err});
             return err;
         };
-        if (self.scene) |*s| self.explorer.start(&self.engine, s, managed, self.camera.tools, self.ticks) catch |err| log.warn("Nothing of Unity's in the Workbench: {t}", .{err});
+        if (self.scene) |*s| self.explorer.start(self.ctx, &self.engine, s, managed, self.camera.tools, self.ticks) catch |err| log.warn("Nothing of Unity's in the Workbench: {t}", .{err});
         log.info("Ready", .{});
         // If neither fires, this Unity renders some other way, which is worth knowing
         try io.sleep(.fromSeconds(10), .awake);
@@ -147,42 +148,95 @@ pub const Plugin = struct {
     }
 };
 
-/// Per thread, for what `findObjectsOfType` gives back.
-const found_arena = struct {
-    threadlocal var arena: ?std.heap.ArenaAllocator = null;
+const FindPromise = sdk.salamander.rt.Plain(schema.Unity, "findObjectsOfType");
+const FindResolver = @FieldType(@typeInfo(@typeInfo(@TypeOf(FindPromise.make)).@"fn".return_type.?).error_union.payload, "resolver");
 
-    fn get() std.mem.Allocator {
-        if (arena) |*a| {
-            _ = a.reset(.retain_capacity);
-        } else arena = .init(std.heap.smp_allocator);
-        return arena.?.allocator();
+/// How long `findObjectsOfType` waits for Unity, in ticks
+const find_ticks = 600;
+
+/// A `findObjectsOfType` waiting for Unity's answer.
+const Find = struct {
+    resolver: FindResolver,
+    class: []u8,
+
+    fn run(self: *Plugin, f: *Find) void {
+        defer {
+            std.heap.smp_allocator.free(f.class);
+            std.heap.smp_allocator.destroy(f);
+        }
+        f.answer(self) catch |err| switch (err) {
+            // Settles with what's left
+            error.OutOfMemory => f.resolver.fail(err),
+            else => f.resolver.drop(),
+        };
+    }
+
+    fn answer(f: *Find, self: *Plugin) !void {
+        const io = self.ctx.io;
+        // Till Unity's found
+        var ticks: u32 = 0;
+        while (!self.ready.load(.acquire)) : (ticks += 1) {
+            if (ticks > find_ticks or f.resolver.cancelled()) return error.Gone;
+            try sdk.threads.nextTick(io);
+        }
+        const s = if (self.scene) |*s| s else return f.resolver.settle(&.{});
+        // Finding the type may wait on the game's runtime
+        try sdk.threads.toWorker(io);
+        _ = s.ask(f.class) catch return f.resolver.settle(&.{});
+        // Unity's main thread answers
+        try sdk.threads.nextTick(io);
+        while ((s.ask(f.class) catch 0) == 0) : (ticks += 1) {
+            if (ticks > find_ticks or f.resolver.cancelled()) return error.Gone;
+            try sdk.threads.nextTick(io);
+        }
+        const gpa = std.heap.smp_allocator;
+        var found: std.ArrayList(scene_.Found) = .empty;
+        defer found.deinit(gpa);
+        _ = try s.objectsOfType(gpa, f.class, &found);
+        const out = try gpa.alloc(schema.UnityObject, found.items.len);
+        defer gpa.free(out);
+        for (found.items, out) |*x, *o| o.* = .{
+            .id = @intFromEnum(x.object),
+            .transform = @intFromEnum(x.transform),
+            .name = x.name.get(),
+            .position = x.position,
+        };
+        f.resolver.settleCopy(out);
     }
 };
 
 /// The `Unity` service.
 const Service = struct {
-    pub fn mainCamera(self: *Plugin) usize {
+    pub fn mainCamera(self: *Plugin) u64 {
         if (!self.ready.load(.acquire)) return 0;
-        return @intFromPtr(self.engine.main_camera() orelse return 0);
+        return @intFromEnum(self.engine.main_camera());
     }
 
-    pub fn findObjectsOfType(self: *Plugin, class_name: []const u8) []const schema.UnityObject {
-        if (!self.ready.load(.acquire)) return &.{};
-        const s = if (self.scene) |*s| s else return &.{};
-        // Good till this thread asks again, which is after salamander's copied it
-        const a = found_arena.get();
-        var found: std.ArrayList(scene_.Found) = .empty;
-        _ = s.objectsOfType(a, class_name, &found) catch return &.{};
-        const out = a.alloc(schema.UnityObject, found.items.len) catch return &.{};
-        for (found.items, out) |*f, *o| o.* = .{
-            .object = @intFromPtr(f.object),
-            .native = f.native,
-            .transform = @intFromPtr(f.transform),
-            .transform_native = f.transform_native,
-            .name = f.name.get(),
-            .position = f.position,
+    pub fn objectOf(self: *Plugin, id: u64) usize {
+        if (!self.ready.load(.acquire)) return 0;
+        const h: engine_.Handle = @enumFromInt(id);
+        return if (engine_.aliveChecked(h)) engine_.objectOf(h) else 0;
+    }
+
+    pub fn findObjectsOfType(self: *Plugin, class_name: []const u8) FindPromise {
+        const pair = FindPromise.make() catch return .{};
+        const gpa = std.heap.smp_allocator;
+        const f = gpa.create(Find) catch return failed(pair.resolver);
+        f.* = .{ .resolver = pair.resolver, .class = gpa.dupe(u8, class_name) catch {
+            gpa.destroy(f);
+            return failed(pair.resolver);
+        } };
+        self.ctx.spawn(Find.run, .{ self, f }) catch {
+            gpa.free(f.class);
+            gpa.destroy(f);
+            pair.resolver.drop();
         };
-        return out;
+        return pair.promise;
+    }
+
+    fn failed(resolver: FindResolver) FindPromise {
+        resolver.fail(error.OutOfMemory);
+        return .{};
     }
 };
 
@@ -197,6 +251,7 @@ test {
     _ = @import("posing.zig");
     _ = @import("photo.zig");
     _ = @import("speed.zig");
+    _ = @import("viewport.zig");
     _ = @import("scene.zig");
     _ = @import("resources.zig");
 }

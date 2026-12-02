@@ -9,7 +9,7 @@ const W = sdk.api.wraith;
 const ui = sdk.ui;
 
 const engine_ = @import("engine.zig");
-const Object = engine_.Object;
+const Handle = engine_.Handle;
 const scene_ = @import("scene.zig");
 const Scene = scene_.Scene;
 const Camera = @import("camera.zig").Camera;
@@ -103,11 +103,11 @@ const dof_off = 0;
 const Dof = enum { game, on, off };
 
 fn Get(comptime T: type) type {
-    return ?*const fn (*Object) callconv(.c) T;
+    return ?*const fn (Handle) callconv(.c) T;
 }
 
 fn Set(comptime T: type) type {
-    return ?*const fn (*Object, T) callconv(.c) void;
+    return ?*const fn (Handle, T) callconv(.c) void;
 }
 
 /// Unity's calls on cameras, canvases and objects, each found on its own. Ones the camera has as
@@ -123,8 +123,8 @@ const Calls = struct {
     set_enabled: Set(bool) = null,
     /// Screen space overlay 0, screen space camera 1, world space 2
     render_mode: Get(i32) = null,
-    add_component: ?*const fn (*Object, *Object) callconv(.c) ?*Object = null,
-    destroy: ?*const fn (*Object, f32) callconv(.c) void = null,
+    add_component: ?*const fn (Handle, engine_.TypeArg) callconv(.c) Handle = null,
+    destroy: ?*const fn (Handle, f32) callconv(.c) void = null,
 
     const names = .{
         .get_ortho = .{ "UnityEngine.Camera", "get_orthographic" },
@@ -137,7 +137,7 @@ const Calls = struct {
         .set_enabled = .{ "UnityEngine.Behaviour", "set_enabled" },
         .render_mode = .{ "UnityEngine.Canvas", "get_renderMode" },
         .add_component = .{ "UnityEngine.GameObject", "Internal_AddComponentWithType", "AddComponent" },
-        .destroy = .{ "UnityEngine.Object", "Destroy" },
+        .destroy = .{ "UnityEngine.Object", "Destroy", "DestroyInternal" },
     };
 
     fn find(m: W.Managed) Calls {
@@ -169,9 +169,9 @@ fn Property(comptime T: type) type {
             if (self.get != null and self.set != null) return;
             var buf: [64]u8 = undefined;
             const get = std.fmt.bufPrint(&buf, "get_{s}", .{self.name}) catch return;
-            _ = m.findMethod("UnityEngine.Camera", get, 0) catch return;
+            _ = engine_.lookup.findMethod(m, "UnityEngine.Camera", get, 0) catch return;
             const set = std.fmt.bufPrint(&buf, "set_{s}", .{self.name}) catch return;
-            _ = m.findMethod("UnityEngine.Camera", set, 1) catch return;
+            _ = engine_.lookup.findMethod(m, "UnityEngine.Camera", set, 1) catch return;
             self.invoked = true;
         }
 
@@ -184,20 +184,20 @@ fn Property(comptime T: type) type {
             return self.get != null and self.set != null;
         }
 
-        fn read(self: *const Self, m: W.Managed, cam: *Object) ?T {
+        fn read(self: *const Self, m: W.Managed, cam: Handle) ?T {
             if (self.get) |f| if (self.set != null) return f(cam);
             var buf: [64]u8 = undefined;
             const name = std.fmt.bufPrint(&buf, "get_{s}", .{self.name}) catch return null;
-            const v = m.invoke("UnityEngine.Camera", name, @intFromPtr(cam), &.{}) catch return null;
+            const v = engine_.invoke(m, "UnityEngine.Camera", name, cam, &.{}) catch return null;
             return if (T == bool) v.flag else @floatCast(v.number);
         }
 
-        fn write(self: *const Self, m: W.Managed, cam: *Object, value: T) void {
+        fn write(self: *const Self, m: W.Managed, cam: Handle, value: T) void {
             if (self.set) |f| if (self.get != null) return f(cam, value);
             var buf: [64]u8 = undefined;
             const name = std.fmt.bufPrint(&buf, "set_{s}", .{self.name}) catch return;
             const arg: W.Managed.Value = if (T == bool) .{ .kind = .flag, .flag = value } else .{ .kind = .number, .number = value };
-            _ = m.invoke("UnityEngine.Camera", name, @intFromPtr(cam), &.{arg}) catch |err| log.debug("Couldn't {s}: {t}", .{ name, err });
+            _ = engine_.invoke(m, "UnityEngine.Camera", name, cam, &.{arg}) catch |err| log.debug("Couldn't {s}: {t}", .{ name, err });
         }
     };
 }
@@ -217,8 +217,7 @@ const Want = struct {
 
 /// A camera Lens changed, what it had, and what it was last given.
 const Lensed = struct {
-    camera: *Object,
-    native: usize,
+    camera: Handle,
     ortho: bool,
     size: f32,
     near: f32,
@@ -226,12 +225,13 @@ const Lensed = struct {
 };
 
 /// A canvas Clean shot turned off.
-const Hidden = struct { hold: u32, native: usize };
+const Hidden = struct { canvas: Handle, hold: u32 };
 
 /// Our volume and what's in it, each held so the runtime doesn't take them.
 const Volume = struct {
-    game_object: u32 = 0,
-    native: usize = 0,
+    game_object: Handle = .none,
+    /// On the GameObject, before Unity 7
+    game_object_hold: u32 = 0,
     profile: u32 = 0,
     /// The volume component
     component: u32 = 0,
@@ -257,11 +257,14 @@ pub const Photo = struct {
     ortho: Property(bool) = .{ .name = "orthographic" },
     size: Property(f32) = .{ .name = "orthographicSize" },
     near: Property(f32) = .{ .name = "nearClipPlane" },
-    /// The pipeline whose volumes it uses, and their `System.Type`
+    /// The pipeline whose volumes it uses, and their class
     pipeline: ?Pipeline = null,
-    volume_type: usize = 0,
+    volume_type: engine_.TypeArg = .none,
     /// Items this Unity has
     found: [items.len]bool = @splat(false),
+    /// Each item's component's `System.Type`, and the camera data's, looked up at the start
+    item_types: [items.len]usize = @splat(0),
+    camera_data_type: usize = 0,
     lock: sdk.sync.RwLock = .{},
     /// Under `lock`
     want: Want = .{},
@@ -318,19 +321,24 @@ pub const Photo = struct {
         const m = self.managed;
         var buf: [160]u8 = undefined;
         for (pipelines) |p| {
-            _ = m.find(p.volume) catch continue;
+            _ = engine_.lookup.typeHandle(m, p.volume) catch continue;
             var found: [items.len]bool = @splat(false);
             var any = false;
             for (items, &found) |item, *f| {
                 const r = item.ref(p) orelse continue;
                 const class = std.fmt.bufPrint(&buf, "{s}.{s}", .{ p.ns, r.component }) catch continue;
-                f.* = if (m.fieldOffset(class, r.field)) |_| true else |_| false;
+                f.* = if (engine_.lookup.fieldOffset(m, class, r.field)) |_| true else |_| false;
                 any = any or f.*;
             }
             if (!any) continue;
-            self.volume_type = m.typeObject(p.volume) catch continue;
+            self.volume_type = engine_.typeArg(m, p.volume) catch continue;
             self.pipeline = p;
             self.found = found;
+            for (items, &self.item_types, found) |item, *t, has| if (has) {
+                const class = std.fmt.bufPrint(&buf, "{s}.{s}", .{ p.ns, item.ref(p).?.component }) catch continue;
+                t.* = engine_.lookup.typeObject(m, class) catch 0;
+            };
+            self.camera_data_type = engine_.lookup.typeObject(m, p.camera_data) catch 0;
             return;
         }
     }
@@ -351,7 +359,9 @@ pub const Photo = struct {
     fn sayRendering(self: *const Photo) void {
         var list: std.ArrayList(u8) = .empty;
         defer list.deinit(gpa);
-        const images = self.managed.images() catch &.{};
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const images = engine_.lookup.images(arena.allocator(), self.managed) catch &.{};
         for (images) |image| {
             const words = [_][]const u8{ "Render", "PostProcess", "Post", "Effect", "Shader", "Graphics", "Volume" };
             const drawn = for (words) |w| {
@@ -432,7 +442,7 @@ pub const Photo = struct {
         if (self.hasLook()) {
             // Asked till ours is made, so Unity's answered by then
             if (self.volume == null) if (self.pipeline) |p| {
-                _ = self.highest(p, 0);
+                _ = self.highest(p, .none);
             };
             self.look(want);
         }
@@ -440,16 +450,18 @@ pub const Photo = struct {
     }
 
     /// The highest priority of the scene's volumes other than `ours`, or null if Unity's not answered.
-    fn highest(self: *Photo, p: Pipeline, ours: usize) ?f64 {
+    fn highest(self: *Photo, p: Pipeline, ours: Handle) ?f64 {
         var volumes: std.ArrayList(scene_.Found) = .empty;
         defer volumes.deinit(gpa);
         _ = self.scene.objectsOfType(gpa, p.volume, &volumes) catch return null;
         const m = self.managed;
         var top: ?f64 = null;
         for (volumes.items) |f| {
-            const other = @intFromPtr(f.object);
-            if (other == ours) continue;
-            const got = m.getField(other, "priority") catch m.invoke(p.volume, "get_priority", other, &.{}) catch continue;
+            if (f.object == ours) continue;
+            const other = engine_.pin(f.object);
+            defer other.release();
+            if (other.at == 0) continue;
+            const got = m.getField(other.at, "priority") catch m.invoke(p.volume, "get_priority", other.at, &.{}) catch continue;
             if (got.kind == .number) top = @max(top orelse got.number, got.number);
         }
         return top;
@@ -474,7 +486,6 @@ pub const Photo = struct {
         const cam = target orelse return;
         if (self.lensed == null) self.lensed = .{
             .camera = cam,
-            .native = self.scene.nativeOf(cam),
             .ortho = self.ortho.read(m, cam) orelse false,
             .size = self.size.read(m, cam) orelse 5,
             .near = self.near.read(m, cam) orelse 0.3,
@@ -493,7 +504,7 @@ pub const Photo = struct {
     fn unlens(self: *Photo) void {
         const l = self.lensed orelse return;
         self.lensed = null;
-        if (!self.scene.alive(l.camera, l.native)) return;
+        if (!engine_.alive(l.camera)) return;
         const m = self.managed;
         if (self.hasOrtho()) {
             self.ortho.write(m, l.camera, l.ortho);
@@ -549,8 +560,7 @@ pub const Photo = struct {
 
     fn volumeAlive(self: *Photo) bool {
         const v = self.volume orelse return false;
-        const go = self.managed.heldAt(v.game_object) catch return false;
-        return self.scene.alive(@ptrFromInt(go), v.native);
+        return engine_.alive(v.game_object);
     }
 
     fn makeVolume(self: *Photo) !void {
@@ -572,33 +582,40 @@ pub const Photo = struct {
         const layer = try self.volumeLayer(p);
         step.* = "making its GameObject";
         const made = try m.invoke("UnityEngine.GameObject", ".ctor", 0, &.{.{ .kind = .text, .text = volume_name }});
-        const go: *Object = @ptrFromInt(made.object);
-        self.volume = .{ .game_object = try m.hold(made.object), .native = self.scene.nativeOf(go) };
+        const go = engine_.handleOf(made.object);
+        if (go == .none) return error.NoGameObject;
+        self.volume = .{ .game_object = go, .game_object_hold = engine_.hold(m, go) };
+        // CoreCLR moves objects, so each call finds it again
         // Before the volume, so it's seen on its layer from the start
         step.* = "putting it on its layer";
-        _ = try m.invoke("UnityEngine.GameObject", "set_layer", made.object, &.{.{ .kind = .integer, .integer = layer }});
+        _ = try engine_.invoke(m, "UnityEngine.GameObject", "set_layer", go, &.{.{ .kind = .integer, .integer = layer }});
         // Through scene changes, like the camera
-        _ = m.invoke("UnityEngine.Object", "DontDestroyOnLoad", 0, &.{.{ .kind = .object, .object = made.object }}) catch {};
+        {
+            const p_go = engine_.pin(go);
+            defer p_go.release();
+            _ = m.invoke("UnityEngine.Object", "DontDestroyOnLoad", 0, &.{.{ .kind = .object, .object = p_go.at }}) catch {};
+        }
         // Off till it's set up, so the game's pipeline first sees it at its priority
         step.* = "switching it off";
-        _ = try m.invoke("UnityEngine.GameObject", "SetActive", made.object, &.{.{ .kind = .flag, .flag = false }});
+        _ = try engine_.invoke(m, "UnityEngine.GameObject", "SetActive", go, &.{.{ .kind = .flag, .flag = false }});
         step.* = "adding the volume";
-        const volume = self.calls.add_component.?(go, @ptrFromInt(self.volume_type)) orelse return error.NoVolume;
-        self.volume.?.component = try m.hold(@intFromPtr(volume));
+        const volume = self.calls.add_component.?(go, self.volume_type);
+        if (volume == .none) return error.NoVolume;
+        self.volume.?.component = try engine_.holdObject(m, volume);
         step.* = "making it global";
-        try self.setVolume(p, @intFromPtr(volume), "isGlobal", .{ .kind = .flag, .flag = true });
+        try self.setVolume(p, try m.heldAt(self.volume.?.component), "isGlobal", .{ .kind = .flag, .flag = true });
         // Over the game's own
         // Above every other, since the highest's applied last and a game's can be high, like Risk of Rain 2's
         // at 99999. Set while it's off, since that pipeline breaks for good when a live one's priority changes.
         step.* = "setting its priority";
-        if (self.highest(p, 0)) |top| self.priority = @max(self.priority, top + 1);
-        try self.setVolume(p, @intFromPtr(volume), "priority", .{ .kind = .number, .number = self.priority });
+        if (self.highest(p, .none)) |top| self.priority = @max(self.priority, top + 1);
+        try self.setVolume(p, try m.heldAt(self.volume.?.component), "priority", .{ .kind = .number, .number = self.priority });
         step.* = "getting its profile";
-        const profile = try m.invoke(p.volume, "get_profile", @intFromPtr(volume), &.{});
+        const profile = try m.invoke(p.volume, "get_profile", try m.heldAt(self.volume.?.component), &.{});
         if (profile.object == 0) return error.NoProfile;
         self.volume.?.profile = try m.hold(profile.object);
         step.* = "switching it on";
-        _ = try m.invoke("UnityEngine.GameObject", "SetActive", made.object, &.{.{ .kind = .flag, .flag = true }});
+        _ = try engine_.invoke(m, "UnityEngine.GameObject", "SetActive", go, &.{.{ .kind = .flag, .flag = true }});
         log.debug("Look is a {s} volume on layer {d}, at priority {d}", .{ p.name, layer, self.priority });
     }
 
@@ -616,8 +633,9 @@ pub const Photo = struct {
     fn volumeLayer(self: *Photo, p: Pipeline) !i64 {
         const m = self.managed;
         const cam = self.camera.target() orelse return 0;
-        const type_object = m.typeObject(p.camera_data) catch return 0;
-        const data = (m.invoke("UnityEngine.Component", "GetComponent", @intFromPtr(cam), &.{.{ .kind = .object, .object = type_object }}) catch return 0).object;
+        const type_object = self.camera_data_type;
+        if (type_object == 0) return 0;
+        const data = (engine_.invoke(m, "UnityEngine.Component", "GetComponent", cam, &.{.{ .kind = .object, .object = type_object }}) catch return 0).object;
         if (data == 0) return if (p.which == .ppv2) error.NoPostProcessLayer else 0;
         // A LayerMask struct, given as where it is in the component
         const mask_at = (m.getField(data, p.mask) catch return 0).object;
@@ -631,10 +649,8 @@ pub const Photo = struct {
         const v = self.volume orelse return;
         self.volume = null;
         const m = self.managed;
-        if (m.heldAt(v.game_object)) |go| {
-            if (self.scene.alive(@ptrFromInt(go), v.native)) if (self.calls.destroy) |destroy| destroy(@ptrFromInt(go), 0);
-        } else |_| {}
-        if (v.game_object != 0) m.release(v.game_object);
+        if (engine_.alive(v.game_object)) if (self.calls.destroy) |destroy| destroy(v.game_object, 0);
+        engine_.release(m, v.game_object_hold);
         if (v.profile != 0) m.release(v.profile);
         if (v.component != 0) m.release(v.component);
         // Items on one effect share its hold
@@ -684,9 +700,8 @@ pub const Photo = struct {
                 return m.heldAt(h);
             }
         }
-        var buf: [160]u8 = undefined;
-        const class = try std.fmt.bufPrint(&buf, "{s}.{s}", .{ p.ns, name });
-        const type_object = try m.typeObject(class);
+        const type_object = self.item_types[i];
+        if (type_object == 0) return error.NoType;
         const profile = try m.heldAt(v.profile);
         const type_arg: W.Managed.Value = .{ .kind = .object, .object = type_object };
         // Not overriding all of it, only what's ticked
@@ -754,9 +769,9 @@ pub const Photo = struct {
             if (!c.get_enabled.?(f.object)) continue;
             // Signs and screens in the world stay
             if (c.render_mode) |mode| if (mode(f.object) == 2) continue;
-            const hold = self.managed.hold(@intFromPtr(f.object)) catch continue;
-            self.hidden.append(gpa, .{ .hold = hold, .native = f.native }) catch {
-                self.managed.release(hold);
+            const hold = engine_.hold(self.managed, f.object);
+            self.hidden.append(gpa, .{ .canvas = f.object, .hold = hold }) catch {
+                engine_.release(self.managed, hold);
                 continue;
             };
             c.set_enabled.?(f.object, false);
@@ -768,11 +783,8 @@ pub const Photo = struct {
         self.frames = 0;
         const m = self.managed;
         for (self.hidden.items) |h| {
-            if (m.heldAt(h.hold)) |at| {
-                const canvas: *Object = @ptrFromInt(at);
-                if (self.scene.alive(canvas, h.native)) self.calls.set_enabled.?(canvas, true);
-            } else |_| {}
-            m.release(h.hold);
+            if (engine_.alive(h.canvas)) self.calls.set_enabled.?(h.canvas, true);
+            engine_.release(m, h.hold);
         }
         self.hidden.clearRetainingCapacity();
     }

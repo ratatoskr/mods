@@ -1,6 +1,5 @@
-//! What the game loads, for Wraith's Resources: asset bundles, their assets, `Resources.Load` and
-//! scenes, from Unity's own engine calls. Before Unity 6 they take C# strings and objects; Unity 6's
-//! `_Injected` ones take strings as spans and objects as native pointers.
+//! What the game loads, for Wraith's Resources: bundles, assets, `Resources.Load` and scenes, watched
+//! through Unity's engine calls, whose arguments change with Unity 6 and 7.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -41,20 +40,30 @@ pub const Loads = struct {
     feed: ?R.Feed = null,
     hooks: std.ArrayList(W.Hook) = .empty,
     lock: sdk.atomic.SpinLock = .{},
-    /// Bundles, and requests for them, by their object, to name the bundle an asset's from
-    bundles: std.AutoHashMapUnmanaged(usize, Name) = .empty,
-    /// `System.Type`s' full names, by object
+    /// Bundles, and requests for them, by their object or id, to name the bundle an asset's from
+    bundles: std.AutoHashMapUnmanaged(u64, Name) = .empty,
+    /// Types' full names, by their `System.Type`, or type handle from Unity 7
     types: std.AutoHashMapUnmanaged(usize, Name) = .empty,
     /// For bundles loaded before we were watching
     names: Names = .{},
+    /// Unity 7's, whose objects are `EntityId`s
+    entity: bool = false,
+    ids: Ids = .{},
 
     /// Blocks while the game's runtime looks, so not on the render thread.
     pub fn start(self: *Loads, wraith: W.Api, managed: W.Managed) void {
         self.managed = managed;
+        const gen = engine_.generation(managed) catch .classic;
         self.feed = wraith.resources().addFeed() catch |err| return log.warn("No feeding Wraith what Unity loads: {t}", .{err});
-        const injected = engine_.nativeObjects(managed);
-        self.names = .find(managed, injected);
-        if (injected) self.hookAll(true) else self.hookAll(false);
+        self.entity = gen == .entity;
+        if (self.entity) {
+            self.ids = engine_.findOptionalCalls(Ids, Ids.names, managed);
+            self.hookUnity7();
+        } else {
+            const injected = gen == .native;
+            self.names = .find(managed, injected);
+            if (injected) self.hookAll(true) else self.hookAll(false);
+        }
         log.debug("Watching {d} of Unity's loading calls", .{self.hooks.items.len});
     }
 
@@ -90,13 +99,39 @@ pub const Loads = struct {
         self.hook(Scene(injected), "UnityEngine.SceneManagement.SceneManagerAPIInternal", "LoadSceneAsyncNameIndexInternal_Injected");
     }
 
+    fn hookUnity7(self: *Loads) void {
+        const ab = "UnityEngine.AssetBundle";
+        self.hook7(Bundle7("LoadFromFile_Internal_Injected", false), ab);
+        self.hook7(Bundle7("LoadFromFileAsync_Internal_Injected", true), ab);
+        self.hook7(Memory7("LoadFromMemory_Internal_Injected", false), ab);
+        self.hook7(Memory7("LoadFromMemoryAsync_Internal_Injected", true), ab);
+        self.hook7(Stream7("LoadFromStreamInternal_Injected", false), ab);
+        self.hook7(Stream7("LoadFromStreamAsyncInternal_Injected", true), ab);
+        self.hook7(Asset7("LoadAsset_Internal_Injected", .one), ab);
+        self.hook7(Asset7("LoadAssetAsync_Internal_Injected", .later), ab);
+        self.hook7(Asset7("LoadAssetWithSubAssets_Internal_Injected", .many), ab);
+        self.hook7(Asset7("LoadAssetWithSubAssetsAsync_Internal_Injected", .later), ab);
+        self.hook7(Request7, "UnityEngine.AssetBundleCreateRequest");
+        self.hook7(Resource7("Load_Injected", false), "UnityEngine.ResourcesAPIInternal");
+        self.hook7(Resource7("LoadAsyncInternal_Injected", true), "UnityEngine.ResourcesAPIInternal");
+        self.hook7(Scene7, "UnityEngine.SceneManagement.SceneManagerAPIInternal");
+    }
+
+    /// From its metadata, which IL2CPP strips from calls the game never makes, so those aren't watched.
+    fn hook7(self: *Loads, comptime H: type, class: []const u8) void {
+        const takes = engine_.takesPending(self.managed, class, H.name);
+        if (takes == null and self.managed.runtimeKind() != .coreclr) return;
+        H.pending = takes orelse true;
+        _ = self.tryHook(H, class, H.name);
+    }
+
     fn hook(self: *Loads, comptime H: type, class: []const u8, name: []const u8) void {
         _ = self.tryHook(H, class, name);
     }
 
     /// False if this Unity hasn't got it, or it couldn't be hooked.
     fn tryHook(self: *Loads, comptime H: type, class: []const u8, name: []const u8) bool {
-        const at = self.managed.icall(class, name) catch return false;
+        const at = engine_.lookup.icall(self.managed, class, name) catch return false;
         const h = sdk.hooks.createFnWith(H.Fn, at, H.detour, self, .{ .enabled = true }) catch |err| {
             log.debug("Can't watch {s}::{s}: {t}", .{ class, name, err });
             return false;
@@ -113,7 +148,7 @@ pub const Loads = struct {
         f.report(.{ .kind = kind, .ids = ids, .type = type_name, .outcome = outcome });
     }
 
-    fn remember(self: *Loads, object: usize, name: []const u8) void {
+    fn remember(self: *Loads, object: u64, name: []const u8) void {
         if (object == 0) return;
         self.lock.lock();
         defer self.lock.unlock();
@@ -131,10 +166,23 @@ pub const Loads = struct {
         return n;
     }
 
-    fn knownBundle(self: *Loads, object: usize) ?Name {
+    fn knownBundle(self: *Loads, object: u64) ?Name {
         self.lock.lock();
         defer self.lock.unlock();
         return self.bundles.get(object);
+    }
+
+    /// A Unity 7 bundle's name, asked of Unity if it wasn't seen loading. On the game's thread.
+    fn bundleById(self: *Loads, id: u64) Name {
+        if (self.knownBundle(id)) |n| return n;
+        if (id == 0) return .{};
+        const get = self.ids.name orelse return .{};
+        const t = get(@enumFromInt(id));
+        defer t.deinit();
+        var buf: [max_chars * 3]u8 = undefined;
+        const n: Name = .init(t.read(&buf));
+        self.remember(id, n.get());
+        return n;
     }
 
     /// A type's full name, asked of the runtime once per type.
@@ -145,14 +193,24 @@ pub const Loads = struct {
             defer self.lock.unlock();
             if (self.types.get(type_object)) |n| return n;
         }
-        const v = self.managed.invoke("System.Type", "get_FullName", type_object, &.{}) catch return .{};
-        const n: Name = .init(shortType(v.text));
+        const full = if (self.entity)
+            self.managed.typeNameOf(type_object) catch return .{}
+        else
+            (self.managed.invoke("System.Type", "get_FullName", type_object, &.{}) catch return .{}).text;
+        const n: Name = .init(shortType(full));
         self.lock.lock();
         defer self.lock.unlock();
         if (self.types.count() >= max_known) self.types.clearRetainingCapacity();
         self.types.put(gpa, type_object, n) catch {};
         return n;
     }
+};
+
+/// Unity 7's `Object.GetName`, by id.
+const Ids = struct {
+    name: ?*const fn (engine_.Handle) callconv(.c) engine_.Text = null,
+
+    const names = .{ .name = .{ "UnityEngine.Object", "GetName" } };
 };
 
 /// `Object.GetName`: on the C# object before Unity 6, the native one from it, as a span Unity
@@ -163,9 +221,9 @@ const Names = struct {
     free: ?*const fn (?*const anyopaque) callconv(.c) void = null,
 
     fn find(m: W.Managed, injected: bool) Names {
-        if (!injected) return .{ .managed = @ptrFromInt(m.icall("UnityEngine.Object", "GetName") catch 0) };
-        const native = m.icall("UnityEngine.Object", "GetName_Injected") catch 0;
-        const free = m.icall("UnityEngine.Bindings.BindingsAllocator", "Free") catch 0;
+        if (!injected) return .{ .managed = @ptrFromInt(engine_.lookup.icall(m, "UnityEngine.Object", "GetName") catch 0) };
+        const native = engine_.lookup.icall(m, "UnityEngine.Object", "GetName_Injected") catch 0;
+        const free = engine_.lookup.icall(m, "UnityEngine.Bindings.BindingsAllocator", "Free") catch 0;
         if (native == 0 or free == 0) return .{};
         return .{ .native = @ptrFromInt(native), .free = @ptrFromInt(free) };
     }
@@ -316,6 +374,11 @@ fn Scene(comptime injected: bool) type {
 
         fn detour(self: *Loads, hook: sdk.hooks.FnHook(Fn), name: Text(injected), index: i32, params: usize, now: bool) usize {
             const got = hook.original()(name, index, params, now);
+            reportScene(self, name, index);
+            return got;
+        }
+
+        fn reportScene(self: *Loads, name: Text(injected), index: i32) void {
             var buf: [max_chars * 3]u8 = undefined;
             const n = textOf(injected, name, &buf);
             if (n.len > 0) {
@@ -325,10 +388,197 @@ fn Scene(comptime injected: bool) type {
                 const text = std.fmt.bufPrint(&num, "{d}", .{index}) catch "";
                 self.report(.scene, &.{.{ .form = .number, .scope = "build", .text = text, .value = @intCast(@max(index, 0)) }}, "", .asked);
             }
-            return got;
         }
     };
 }
+
+/// Unity 7's: where a call put its `ref` result, after `has_pending_exception` or in its place.
+fn slot(comptime T: type, pending: bool, hpe: ?*u8, ret: ?*T) ?*T {
+    return if (pending) ret else @ptrCast(@alignCast(hpe));
+}
+
+fn idIn(pending: bool, hpe: ?*u8, ret: ?*u64) u64 {
+    return if (slot(u64, pending, hpe, ret)) |r| r.* else 0;
+}
+
+fn found(id: u64) R.Outcome {
+    return if (id != 0) .loaded else .missing;
+}
+
+/// Unity 7's bundle from a file. Async ones give back their request.
+fn Bundle7(comptime method: []const u8, comptime later: bool) type {
+    return struct {
+        const name = method;
+        var pending = true;
+        pub const Fn = if (later) fn (?*const Span, u32, u64, ?*u8) callconv(.c) usize else fn (?*const Span, u32, u64, ?*u8, ?*u64) callconv(.c) void;
+
+        const detour = if (later) detourLater else detourNow;
+
+        fn detourNow(self: *Loads, hook: sdk.hooks.FnHook(Fn), path: ?*const Span, crc: u32, offset: u64, hpe: ?*u8, ret: ?*u64) void {
+            hook.original()(path, crc, offset, hpe, ret);
+            const id = idIn(pending, hpe, ret);
+            reportPath(self, path, id, found(id));
+        }
+
+        fn detourLater(self: *Loads, hook: sdk.hooks.FnHook(Fn), path: ?*const Span, crc: u32, offset: u64, hpe: ?*u8) usize {
+            const got = hook.original()(path, crc, offset, hpe);
+            reportPath(self, path, got, .asked);
+            return got;
+        }
+
+        fn reportPath(self: *Loads, path: ?*const Span, key: u64, outcome: R.Outcome) void {
+            var buf: [max_chars * 3]u8 = undefined;
+            const p = textOf(true, path, &buf);
+            self.remember(key, std.fs.path.basename(p));
+            self.report(.bundle, &.{.{ .form = .path, .scope = "", .text = p, .value = 0 }}, "", outcome);
+        }
+    };
+}
+
+/// Unity 7's bundle from bytes, which come as a `MarshalledArray`.
+fn Memory7(comptime method: []const u8, comptime later: bool) type {
+    return struct {
+        const name = method;
+        var pending = true;
+        const Bytes = ?*const engine_.MarshalledArray;
+        pub const Fn = if (later) fn (Bytes, u32, ?*u8) callconv(.c) usize else fn (Bytes, u32, ?*u8, ?*u64) callconv(.c) void;
+
+        const detour = if (later) detourLater else detourNow;
+
+        fn detourNow(self: *Loads, hook: sdk.hooks.FnHook(Fn), bytes: Bytes, crc: u32, hpe: ?*u8, ret: ?*u64) void {
+            hook.original()(bytes, crc, hpe, ret);
+            const id = idIn(pending, hpe, ret);
+            reportBytes(self, bytes, id, found(id));
+        }
+
+        fn detourLater(self: *Loads, hook: sdk.hooks.FnHook(Fn), bytes: Bytes, crc: u32, hpe: ?*u8) usize {
+            const got = hook.original()(bytes, crc, hpe);
+            reportBytes(self, bytes, got, .asked);
+            return got;
+        }
+
+        fn reportBytes(self: *Loads, bytes: Bytes, key: u64, outcome: R.Outcome) void {
+            self.remember(key, "memory");
+            const len: u64 = if (bytes) |b| @intCast(@max(b.size, 0)) else 0;
+            var buf: [48]u8 = undefined;
+            const text = std.fmt.bufPrint(&buf, "{d} bytes", .{len}) catch "";
+            self.report(.bundle, &.{.{ .form = .number, .scope = "memory", .text = text, .value = len }}, "", outcome);
+        }
+    };
+}
+
+/// Unity 7's bundle from a C# `Stream`.
+fn Stream7(comptime method: []const u8, comptime later: bool) type {
+    return struct {
+        const name = method;
+        var pending = true;
+        pub const Fn = if (later) fn (usize, u32, u32, ?*u8) callconv(.c) usize else fn (usize, u32, u32, ?*u8, ?*u64) callconv(.c) void;
+
+        const detour = if (later) detourLater else detourNow;
+
+        fn detourNow(self: *Loads, hook: sdk.hooks.FnHook(Fn), stream: usize, crc: u32, size: u32, hpe: ?*u8, ret: ?*u64) void {
+            hook.original()(stream, crc, size, hpe, ret);
+            const id = idIn(pending, hpe, ret);
+            reportStream(self, id, found(id));
+        }
+
+        fn detourLater(self: *Loads, hook: sdk.hooks.FnHook(Fn), stream: usize, crc: u32, size: u32, hpe: ?*u8) usize {
+            const got = hook.original()(stream, crc, size, hpe);
+            reportStream(self, got, .asked);
+            return got;
+        }
+
+        fn reportStream(self: *Loads, key: u64, outcome: R.Outcome) void {
+            self.remember(key, "stream");
+            self.report(.bundle, &.{.{ .form = .name, .scope = "", .text = "stream", .value = 0 }}, "", outcome);
+        }
+    };
+}
+
+/// Unity 7's asset from a bundle: one, with its sub-assets, or later.
+fn Asset7(comptime method: []const u8, comptime how: enum { one, many, later }) type {
+    return struct {
+        const name = method;
+        var pending = true;
+        const Ret = if (how == .many) engine_.MarshalledArray else u64;
+        pub const Fn = if (how == .later) fn (u64, ?*const Span, usize, ?*u8) callconv(.c) usize else fn (u64, ?*const Span, usize, ?*u8, ?*Ret) callconv(.c) void;
+
+        const detour = if (how == .later) detourLater else detourNow;
+
+        fn detourNow(self: *Loads, hook: sdk.hooks.FnHook(Fn), bundle: u64, asset: ?*const Span, type_handle: usize, hpe: ?*u8, ret: ?*Ret) void {
+            hook.original()(bundle, asset, type_handle, hpe, ret);
+            const got = if (slot(Ret, pending, hpe, ret)) |r| (if (how == .many) r.size > 0 else r.* != 0) else false;
+            reportAsset(self, bundle, asset, type_handle, if (got) .loaded else .missing);
+        }
+
+        fn detourLater(self: *Loads, hook: sdk.hooks.FnHook(Fn), bundle: u64, asset: ?*const Span, type_handle: usize, hpe: ?*u8) usize {
+            const got = hook.original()(bundle, asset, type_handle, hpe);
+            reportAsset(self, bundle, asset, type_handle, .asked);
+            return got;
+        }
+
+        fn reportAsset(self: *Loads, bundle: u64, asset: ?*const Span, type_handle: usize, outcome: R.Outcome) void {
+            var buf: [max_chars * 3]u8 = undefined;
+            const from = self.bundleById(bundle);
+            const t = self.typeName(type_handle);
+            self.report(.asset, &.{.{ .form = .name, .scope = from.get(), .text = textOf(true, asset, &buf), .value = 0 }}, t.get(), outcome);
+        }
+    };
+}
+
+/// Unity 7's async bundle load's bundle, once it's there, named after what was asked for.
+const Request7 = struct {
+    const name = "get_assetBundle_Injected";
+    var pending = true;
+    pub const Fn = fn (usize, ?*u8, ?*u64) callconv(.c) void;
+
+    fn detour(self: *Loads, hook: sdk.hooks.FnHook(Fn), request: usize, hpe: ?*u8, ret: ?*u64) void {
+        hook.original()(request, hpe, ret);
+        const id = idIn(pending, hpe, ret);
+        if (id != 0) if (self.knownBundle(request)) |n| self.remember(id, n.get());
+    }
+};
+
+/// Unity 7's `Resources.Load`, by path, with the type it's loaded as.
+fn Resource7(comptime method: []const u8, comptime later: bool) type {
+    return struct {
+        const name = method;
+        var pending = true;
+        pub const Fn = if (later) fn (?*const Span, usize, ?*u8) callconv(.c) usize else fn (?*const Span, usize, ?*u8, ?*u64) callconv(.c) void;
+
+        const detour = if (later) detourLater else detourNow;
+
+        fn detourNow(self: *Loads, hook: sdk.hooks.FnHook(Fn), path: ?*const Span, type_handle: usize, hpe: ?*u8, ret: ?*u64) void {
+            hook.original()(path, type_handle, hpe, ret);
+            reportResource(self, path, type_handle, found(idIn(pending, hpe, ret)));
+        }
+
+        fn detourLater(self: *Loads, hook: sdk.hooks.FnHook(Fn), path: ?*const Span, type_handle: usize, hpe: ?*u8) usize {
+            const got = hook.original()(path, type_handle, hpe);
+            reportResource(self, path, type_handle, .asked);
+            return got;
+        }
+
+        fn reportResource(self: *Loads, path: ?*const Span, type_handle: usize, outcome: R.Outcome) void {
+            var buf: [max_chars * 3]u8 = undefined;
+            const t = self.typeName(type_handle);
+            self.report(.asset, &.{.{ .form = .path, .scope = "Resources", .text = textOf(true, path, &buf), .value = 0 }}, t.get(), outcome);
+        }
+    };
+}
+
+/// Unity 7's scene load: Unity 6's with `has_pending_exception` last, passed on as it came, there or not.
+const Scene7 = struct {
+    const name = "LoadSceneAsyncNameIndexInternal_Injected";
+    var pending = true;
+    pub const Fn = fn (?*const Span, i32, usize, bool, ?*u8) callconv(.c) usize;
+
+    fn detour(self: *Loads, hook: sdk.hooks.FnHook(Fn), scene: ?*const Span, index: i32, params: usize, now: bool, hpe: ?*u8) usize {
+        const got = hook.original()(scene, index, params, now, hpe);
+        Scene(true).reportScene(self, scene, index);
+        return got;
+    }
+};
 
 const testing = std.testing;
 

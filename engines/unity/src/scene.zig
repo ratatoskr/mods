@@ -1,26 +1,18 @@
-//! Unity's `FindObjectsOfType`, cached. Finding every object of a type means Unity looks through
-//! everything it has, so each type's answer is kept for about a second, and Unity's main thread asks
-//! again, one type a frame, only for types someone's asked about lately. What's handed out is
-//! checked first, so nothing Unity's destroyed since gets through.
+//! Unity's `FindObjectsOfType`, cached for about a second a type, since it looks through everything.
+//! The main thread asks again, a type a frame, for types asked about lately. Destroyed ones are left out.
 //!
-//! What it finds is held through the game's runtime till the next answer, so the garbage collector
-//! doesn't take them. Unity can still destroy them, which zeroes their native pointer, so check with
-//! `alive`, a plain memory read, before using one on a later frame. Hold one yourself to keep it
-//! past the next answer.
+//! Before Unity 7 what it finds is held till the next answer. Check `engine.alive` on later frames.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
 
 const engine_ = @import("engine.zig");
 const Engine = engine_.Engine;
-const Object = engine_.Object;
+const Handle = engine_.Handle;
 
 const W = sdk.api.wraith;
 const Vec3 = sdk.math.Vec3;
 const gpa = std.heap.smp_allocator;
-const word = @sizeOf(usize);
-const array_length = 3 * word;
-const array_items = 4 * word;
 
 /// Asked again once it's this many frames old, about a second
 const fresh_frames = 60;
@@ -36,8 +28,13 @@ pub const Name = struct {
     buf: [48]u8 = undefined,
     len: u8 = 0,
 
+    /// Cut short at a whole character.
     pub fn init(s: []const u8) Name {
-        var n: Name = .{ .len = @intCast(@min(s.len, 48)) };
+        var len = @min(s.len, 48);
+        if (len < s.len) while (len > 0 and s[len] & 0xc0 == 0x80) {
+            len -= 1;
+        };
+        var n: Name = .{ .len = @intCast(len) };
         @memcpy(n.buf[0..n.len], s[0..n.len]);
         return n;
     }
@@ -49,10 +46,8 @@ pub const Name = struct {
 
 /// A component, and where it is.
 pub const Found = struct {
-    object: *Object,
-    native: usize,
-    transform: *Object,
-    transform_native: usize,
+    object: Handle,
+    transform: Handle,
     /// Its GameObject's
     name: Name,
     /// As of when Unity was last asked
@@ -62,19 +57,22 @@ pub const Found = struct {
 };
 
 const Calls = struct {
-    find_objects: *const fn (?*Object, bool) callconv(.c) ?*Object,
-    name: *const fn (*Object) callconv(.c) ?*Object,
+    name: *const fn (Handle) callconv(.c) engine_.Text,
 
     const names = .{
-        .find_objects = .{ "UnityEngine.Object", "FindObjectsOfType" },
         .name = .{ "UnityEngine.Object", "GetName" },
     };
 };
 
+fn has(list: []const []u8, name: []const u8) bool {
+    for (list) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
+
 /// One type's answer.
 const Cached = struct {
     class: []u8,
-    type_object: usize,
+    type_arg: engine_.TypeArg,
     found: std.ArrayList(Found) = .empty,
     /// Frames, by `Scene.frame`. `asked` from any thread.
     refreshed: ?u32 = null,
@@ -84,30 +82,34 @@ const Cached = struct {
 };
 
 pub const Scene = struct {
+    ctx: *sdk.Context = undefined,
     managed: W.Managed,
     engine: *const Engine,
     calls: Calls,
-    /// Where `UnityEngine.Object` keeps its native object
-    cached_ptr: usize,
+    finder: engine_.Finder,
 
-    /// Over `types` and what's in them
+    /// Over `types` and what's in them, `looking` and `unknown`
     lock: sdk.sync.RwLock = .{},
     types: std.ArrayList(*Cached) = .empty,
+    /// Types a task's looking up, and ones the game hasn't got, so each's asked once
+    looking: std.ArrayList([]u8) = .empty,
+    unknown: std.ArrayList([]u8) = .empty,
     frame: sdk.atomic.Value(u32) = .init(0),
     // Main thread only from here down
-    /// Asking Unity makes a string each time, so names are kept, by native object
-    names: std.AutoHashMapUnmanaged(usize, Name) = .empty,
+    /// Asking Unity makes a string each time, so names are kept, by Transform
+    names: std.AutoHashMapUnmanaged(Handle, Name) = .empty,
     /// Which type to look at first next frame, so they take turns
     turn: usize = 0,
 
     /// Blocks while the game's runtime looks, so not on the render thread.
-    pub fn init(engine: *const Engine, managed: W.Managed, missing: *[]const u8) !Scene {
+    pub fn init(ctx: *sdk.Context, engine: *const Engine, managed: W.Managed, missing: *[]const u8) !Scene {
         sdk.timing.list(&zone_ask);
         return .{
+            .ctx = ctx,
             .managed = managed,
             .engine = engine,
             .calls = try engine_.findCalls(Calls, Calls.names, managed, missing),
-            .cached_ptr = try managed.fieldOffset("UnityEngine.Object", "m_CachedPtr"),
+            .finder = try .find(managed, missing),
         };
     }
 
@@ -120,53 +122,90 @@ pub const Scene = struct {
         }
         self.types.deinit(gpa);
         self.names.deinit(gpa);
+        for (self.looking.items) |n| gpa.free(n);
+        self.looking.deinit(gpa);
+        for (self.unknown.items) |n| gpa.free(n);
+        self.unknown.deinit(gpa);
     }
 
-    /// Still the object it was, and not destroyed. Any thread.
-    pub fn alive(self: *const Scene, object: *Object, native: usize) bool {
-        return native != 0 and self.nativeOf(object) == native;
+    /// Asks Unity about `class` if nobody has lately. Which answer it's on, 0 for none yet.
+    pub fn ask(self: *Scene, class: []const u8) !u32 {
+        const c = try self.cached(class);
+        c.asked.store(self.frame.load(.monotonic), .monotonic);
+        self.lock.lockShared();
+        defer self.lock.unlockShared();
+        return c.answer;
     }
 
-    /// A plain read, which is safe as long as the object's held or has only just come from Unity.
-    /// Asking Windows if it's readable first is far too slow for every bone every frame.
-    pub fn nativeOf(self: *const Scene, object: *Object) usize {
-        const at: *const usize = @ptrFromInt(@intFromPtr(object) + self.cached_ptr);
-        return at.*;
-    }
-
-    /// Every component of `class`, like `UnityEngine.Animator`, as of Unity's last answer, into
-    /// `out`, leaving out what's been destroyed since. The first ask for a type comes back empty,
-    /// till the main thread's asked Unity. Any thread, though a new type waits on the game's runtime.
-    /// Gives which of Unity's answers it was, 0 for none yet, so callers can tell when it's new.
+    /// Every live component of `class` in Unity's last answer, into `out`; empty till there's one.
+    /// Main thread from Unity 7, whose checks are engine calls. Gives which answer, 0 for none yet.
     pub fn objectsOfType(self: *Scene, a: std.mem.Allocator, class: []const u8, out: *std.ArrayList(Found)) !u32 {
         const c = try self.cached(class);
         c.asked.store(self.frame.load(.monotonic), .monotonic);
         self.lock.lockShared();
         defer self.lock.unlockShared();
         for (c.found.items) |f| {
-            if (!self.alive(f.object, f.native) or !self.alive(f.transform, f.transform_native)) continue;
+            if (!engine_.alive(f.object) or !engine_.alive(f.transform)) continue;
             try out.append(a, f);
         }
         return c.answer;
     }
 
+    /// `NotYet` on the game or render thread till a task's looked the type up.
     fn cached(self: *Scene, class: []const u8) !*Cached {
         {
             self.lock.lockShared();
             defer self.lock.unlockShared();
             for (self.types.items) |c| if (std.mem.eql(u8, c.class, class)) return c;
+            if (has(self.unknown.items, class)) return error.NotFound;
         }
-        const type_object = self.managed.typeObject(class) catch return error.NotFound;
+        if (sdk.threads.onGameThread() or sdk.threads.onRenderThread()) {
+            self.lookUpLater(class);
+            return error.NotYet;
+        }
+        const type_arg = engine_.typeArg(self.managed, class) catch {
+            self.lock.lock();
+            defer self.lock.unlock();
+            const n = gpa.dupe(u8, class) catch return error.NotFound;
+            self.unknown.append(gpa, n) catch gpa.free(n);
+            return error.NotFound;
+        };
         self.lock.lock();
         defer self.lock.unlock();
         // Someone else might have got there first
         for (self.types.items) |c| if (std.mem.eql(u8, c.class, class)) return c;
         const c = try gpa.create(Cached);
         errdefer gpa.destroy(c);
-        c.* = .{ .class = try gpa.dupe(u8, class), .type_object = type_object };
+        c.* = .{ .class = try gpa.dupe(u8, class), .type_arg = type_arg };
         errdefer gpa.free(c.class);
         try self.types.append(gpa, c);
         return c;
+    }
+
+    fn lookUpLater(self: *Scene, class: []const u8) void {
+        self.lock.lock();
+        defer self.lock.unlock();
+        if (has(self.looking.items, class)) return;
+        const n = gpa.dupe(u8, class) catch return;
+        self.looking.append(gpa, n) catch return gpa.free(n);
+        self.ctx.spawn(lookUp, .{ self, n }) catch {
+            _ = self.looking.pop();
+            gpa.free(n);
+        };
+    }
+
+    fn lookUp(self: *Scene, class: []u8) !void {
+        defer {
+            self.lock.lock();
+            for (self.looking.items, 0..) |n, i| if (n.ptr == class.ptr) {
+                _ = self.looking.swapRemove(i);
+                break;
+            };
+            self.lock.unlock();
+            gpa.free(class);
+        }
+        try sdk.threads.toWorker(self.ctx.io);
+        _ = self.cached(class) catch {};
     }
 
     /// Main thread, once a frame. Asks Unity about one type that's due.
@@ -193,32 +232,29 @@ pub const Scene = struct {
         defer z.end();
         var found: std.ArrayList(Found) = .empty;
         // On the stack, where the garbage collector sees it, and what's in it through it
-        if (self.calls.find_objects(@ptrFromInt(c.type_object), false)) |array| {
-            // Unity's just made it, so it's there to read plainly
-            const n = @min(@as(*align(1) const usize, @ptrFromInt(@intFromPtr(array) + array_length)).*, max_objects);
-            const items: [*]const ?*Object = @ptrFromInt(@intFromPtr(array) + array_items);
-            found.ensureTotalCapacity(gpa, n) catch {};
-            for (items[0..n]) |item| {
-                const object = item orelse continue;
-                const transform = self.engine.transform(object) orelse continue;
-                var position: Vec3 = .{};
-                self.engine.get_position(transform, &position);
-                const transform_native = self.nativeOf(transform);
-                // Held before anything else can make garbage and set the collector off
-                const holds: [2]u32 = .{ self.managed.hold(@intFromPtr(object)) catch 0, self.managed.hold(@intFromPtr(transform)) catch 0 };
-                found.append(gpa, .{
-                    .object = object,
-                    .native = self.nativeOf(object),
-                    .transform = transform,
-                    .transform_native = transform_native,
-                    .name = self.nameOf(object, transform_native),
-                    .position = position,
-                    .holds = holds,
-                }) catch {
-                    for (holds) |h| if (h != 0) self.managed.release(h);
-                    break;
-                };
-            }
+        const list = self.finder.objects(c.type_arg, false);
+        defer list.deinit();
+        var objects: std.ArrayList(Handle) = .empty;
+        defer objects.deinit(gpa);
+        list.read(gpa, &objects, max_objects) catch {};
+        found.ensureTotalCapacity(gpa, objects.items.len) catch {};
+        for (objects.items) |object| {
+            const transform = self.engine.transform(object);
+            if (transform == .none) continue;
+            var position: Vec3 = .{};
+            self.engine.get_position(transform, &position);
+            // Held before anything else can make garbage and set the collector off
+            const holds: [2]u32 = .{ engine_.hold(self.managed, object), engine_.hold(self.managed, transform) };
+            found.append(gpa, .{
+                .object = object,
+                .transform = transform,
+                .name = self.nameOf(transform),
+                .position = position,
+                .holds = holds,
+            }) catch {
+                for (holds) |h| engine_.release(self.managed, h);
+                break;
+            };
         }
         self.lock.lock();
         std.mem.swap(std.ArrayList(Found), &c.found, &found);
@@ -234,49 +270,44 @@ pub const Scene = struct {
     }
 
     fn release(self: *Scene, found: []const Found) void {
-        for (found) |f| for (f.holds) |h| if (h != 0) self.managed.release(h);
+        for (found) |f| for (f.holds) |h| engine_.release(self.managed, h);
     }
 
     /// Main thread, once its GameObject's been renamed, so what's handed out says so before Unity's
-    /// next answer. `object_native` is the component's, `transform_native` what its name's kept by.
-    pub fn rename(self: *Scene, object_native: usize, transform_native: usize, name: []const u8) void {
+    /// next answer. `object` is the component, `transform` what its name's kept by.
+    pub fn rename(self: *Scene, object: Handle, transform: Handle, name: []const u8) void {
         const n: Name = .init(name);
-        self.names.put(gpa, transform_native, n) catch {};
+        self.names.put(gpa, transform, n) catch {};
         self.lock.lock();
         defer self.lock.unlock();
         // Every component on it has its GameObject's name
         for (self.types.items) |c| for (c.found.items) |*f| {
-            if (f.native == object_native or f.transform_native == transform_native) f.name = n;
+            if (f.object == object or f.transform == transform) f.name = n;
         };
     }
 
-    /// Main thread. `native` is what it's kept by.
-    pub fn nameOf(self: *Scene, object: *Object, native: usize) Name {
-        if (self.names.get(native)) |n| return n;
-        var buf: [48]u8 = undefined;
-        const name: Name = if (self.calls.name(object)) |s| .init(readString(@intFromPtr(s), &buf)) else .{};
-        self.names.put(gpa, native, name) catch {};
+    /// Main thread. The GameObject's name, from any of its components or itself, kept by `key`.
+    pub fn nameOf(self: *Scene, object: Handle) Name {
+        return self.nameBy(object, object);
+    }
+
+    /// Main thread. Kept by `key`, like its Transform, so its components share it.
+    pub fn nameBy(self: *Scene, object: Handle, key: Handle) Name {
+        if (self.names.get(key)) |n| return n;
+        var buf: [48 * 3]u8 = undefined;
+        const text = self.calls.name(object);
+        defer text.deinit();
+        const name: Name = .init(text.read(&buf));
+        self.names.put(gpa, key, name) catch {};
         return name;
     }
 };
 
-/// A C# string, the same under Mono and IL2CPP: the header, its length, then UTF-16. Anything past
-/// ASCII is `?`, which is fine for telling things apart. Plain reads, as it's one Unity's just made.
-pub fn readString(at: usize, buf: []u8) []const u8 {
-    const len: *align(1) const i32 = @ptrFromInt(at + 2 * word);
-    const chars: [*]align(1) const u16 = @ptrFromInt(at + 2 * word + 4);
-    const n = @min(@as(usize, @intCast(@max(len.*, 0))), buf.len);
-    for (chars[0..n], buf[0..n]) |ch, *b| b.* = if (ch < 0x80) @intCast(ch) else '?';
-    return buf[0..n];
-}
-
 const testing = std.testing;
 
-test "strings read as ASCII" {
-    const Str = extern struct { head: [2]usize = .{ 0, 0 }, len: i32, chars: [5]u16 };
-    const s: Str = .{ .len = 5, .chars = .{ 'H', 'i', 'p', 0x263A, 's' } };
-    var buf: [8]u8 = undefined;
-    try testing.expectEqualStrings("Hip?s", readString(@intFromPtr(&s), &buf));
-    var small: [2]u8 = undefined;
-    try testing.expectEqualStrings("Hi", readString(@intFromPtr(&s), &small));
+test "names are cut at a whole character" {
+    try testing.expectEqualStrings("Hips", Name.init("Hips").get());
+    const a47: [47]u8 = @splat('a');
+    const long = a47 ++ "\u{e9}";
+    try testing.expectEqualStrings(&a47, Name.init(long).get());
 }

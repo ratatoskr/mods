@@ -3,7 +3,7 @@
   "id": "ed8",
   "kind": "plugin",
   "version": "0.0.5",
-  "apiVersion": 3,
+  "apiVersion": 1,
   "provider": "native",
   "title": "Trails of Cold Steel and Reverie Support",
   "summary": "Support for Falcom's ed8 games on PhyreEngine: Trails of Cold Steel I to IV and Trails into Reverie.",

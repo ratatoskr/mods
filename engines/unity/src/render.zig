@@ -9,8 +9,9 @@
 const std = @import("std");
 const sdk = @import("wraith_sdk");
 
-const Engine = @import("engine.zig").Engine;
-const Object = @import("engine.zig").Object;
+const engine_ = @import("engine.zig");
+const Engine = engine_.Engine;
+const Handle = engine_.Handle;
 const Camera = @import("camera.zig").Camera;
 const camera_ = @import("camera.zig");
 const Photo = @import("photo.zig").Photo;
@@ -18,6 +19,7 @@ const Posing = @import("posing.zig").Posing;
 const Speed = @import("speed.zig").Speed;
 const Scene = @import("scene.zig").Scene;
 const loop = @import("loop.zig");
+const Viewport = @import("viewport.zig").Viewport;
 
 const W = sdk.api.wraith;
 const log = sdk.log.scoped(.unity);
@@ -31,9 +33,9 @@ const StepHook = sdk.hooks.FnHook(Step);
 const render_step = "PostLateUpdate/FinishFrameRendering";
 const pose_steps = [_][]const u8{ "PostLateUpdate/UpdateAllRenderers", "PostLateUpdate/UpdateAllSkinnedMeshes" };
 /// `static void FireOnPreCull(Camera)`, with IL2CPP's method info after
-const PreCull = fn (?*Object, ?*anyopaque) callconv(.c) void;
+const PreCull = fn (usize, ?*anyopaque) callconv(.c) void;
 /// `static void BeginCameraRendering(ScriptableRenderContext, Camera)`. The context is one pointer.
-const BeginCamera = fn (usize, ?*Object, ?*anyopaque) callconv(.c) void;
+const BeginCamera = fn (usize, usize, ?*anyopaque) callconv(.c) void;
 
 pub const Render = struct {
     engine: *const Engine = undefined,
@@ -60,6 +62,8 @@ pub const Render = struct {
     last_frame: i32 = -1,
     /// Main thread. Unity's frame count the camera to steer was last picked for.
     picked_frame: i32 = -1,
+    /// Where the steered camera's picture is on screen
+    viewport: Viewport = .{},
 
     /// Blocks while the game's runtime looks, so not on the render thread.
     pub fn start(self: *Render, engine: *const Engine, managed: W.Managed, ticks: ?sdk.Lease, camera: *Camera, posing: ?*Posing) !void {
@@ -67,16 +71,17 @@ pub const Render = struct {
         self.ticks = ticks;
         self.camera = camera;
         self.posing = posing;
+        self.viewport.start(managed);
         if (self.hookSteps(managed)) return else |err| log.info("No player loop to hook ({t}), so it's each camera's render callbacks", .{err});
         if (posing != null) log.warn("Posing needs Unity's player loop, so there's none", .{});
         self.posing = null;
-        if (managed.findMethod("UnityEngine.Camera", "FireOnPreCull", 1)) |at| {
+        if (engine_.lookup.findMethod(managed, "UnityEngine.Camera", "FireOnPreCull", 1)) |at| {
             self.pre_cull = sdk.hooks.createFnWith(PreCull, at, preCull, self, .{ .enabled = true }) catch |err| blk: {
                 log.warn("Can't hook Camera.FireOnPreCull: {t}", .{err});
                 break :blk null;
             };
         } else |_| {}
-        if (managed.findMethod("UnityEngine.Rendering.RenderPipelineManager", "BeginCameraRendering", 2)) |at| {
+        if (engine_.lookup.findMethod(managed, "UnityEngine.Rendering.RenderPipelineManager", "BeginCameraRendering", 2)) |at| {
             self.begin_camera = sdk.hooks.createFnWith(BeginCamera, at, beginCamera, self, .{ .enabled = true }) catch |err| blk: {
                 log.warn("Can't hook RenderPipelineManager.BeginCameraRendering: {t}", .{err});
                 break :blk null;
@@ -133,24 +138,24 @@ pub const Render = struct {
         if (self.speed) |s| s.apply();
         if (self.scene) |s| s.tick();
         if (self.pose_step == null) if (self.posing) |p| p.run();
-        if (self.steering()) |camera| self.rendering(camera);
+        if (self.steering()) |camera| self.rendering(camera) else self.newFrame();
         h.original()();
         // Drawn, so the pose comes off
         if (self.posing) |p| p.restore();
     }
 
-    fn preCull(self: *Render, hook: sdk.hooks.FnHook(PreCull), camera: ?*Object, method: ?*anyopaque) void {
+    fn preCull(self: *Render, hook: sdk.hooks.FnHook(PreCull), camera: usize, method: ?*anyopaque) void {
         hook.original()(camera, method);
         if (!self.pre_cull_seen.swap(true, .monotonic)) log.info("Unity's frames come from Camera.FireOnPreCull, the built-in pipeline", .{});
         if (self.speed) |s| s.apply();
-        self.rendering(camera orelse return);
+        self.rendering(engine_.some(engine_.handleOf(camera)) orelse return);
     }
 
-    fn beginCamera(self: *Render, hook: sdk.hooks.FnHook(BeginCamera), context: usize, camera: ?*Object, method: ?*anyopaque) void {
+    fn beginCamera(self: *Render, hook: sdk.hooks.FnHook(BeginCamera), context: usize, camera: usize, method: ?*anyopaque) void {
         hook.original()(context, camera, method);
         if (!self.begin_camera_seen.swap(true, .monotonic)) log.info("Unity's frames come from RenderPipelineManager.BeginCameraRendering, URP or HDRP", .{});
         if (self.speed) |s| s.apply();
-        self.rendering(camera orelse return);
+        self.rendering(engine_.some(engine_.handleOf(camera)) orelse return);
     }
 
     /// Whether either's been called yet.
@@ -160,7 +165,7 @@ pub const Render = struct {
 
     /// The camera the free camera steers this frame, picked once a frame before any renders, so a
     /// picked camera that's rendering first still gets it.
-    fn steering(self: *Render) ?*Object {
+    fn steering(self: *Render) ?Handle {
         const frame = self.engine.frame_count();
         if (frame != self.picked_frame) {
             self.picked_frame = frame;
@@ -170,19 +175,24 @@ pub const Render = struct {
         return self.camera.target();
     }
 
-    fn rendering(self: *Render, camera: *Object) void {
-        const e = self.engine;
+    fn rendering(self: *Render, camera: Handle) void {
+        // Without a camera to steer, any ticks
+        const steered = self.steering() orelse return self.newFrame();
         // Not UI cameras, reflections and the like, unless the player's picked one
-        if (self.steering() != camera) return;
-        // Once a frame, even if the camera renders twice, like for each eye in VR
-        const frame = e.frame_count();
-        if (frame != self.last_frame) {
-            self.last_frame = frame;
-            if (self.ticks != null) sdk.threads.tick();
-            // The player loop's step ticks it, when there's one
-            if (self.step == null) if (self.scene) |s| s.tick();
-        }
+        if (steered != camera) return;
+        self.newFrame();
         self.camera.steer(camera);
-        camera_.publishView(e, self.camera.idOf(camera), camera);
+        const screen = self.viewport.of(self.scene, camera, @bitCast(self.last_frame));
+        camera_.publishView(self.engine, Camera.idOf(camera), camera, screen);
+    }
+
+    /// Ticks once a frame, even if the camera renders twice, like for each eye in VR.
+    fn newFrame(self: *Render) void {
+        const frame = self.engine.frame_count();
+        if (frame == self.last_frame) return;
+        self.last_frame = frame;
+        if (self.ticks != null) sdk.threads.tick();
+        // The player loop's step ticks it, when there's one
+        if (self.step == null) if (self.scene) |s| s.tick();
     }
 };

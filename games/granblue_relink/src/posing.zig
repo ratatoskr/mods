@@ -103,7 +103,7 @@ pub const Posing = struct {
             return hook.original()(model, frame);
         }
         self.linger.store(4096, .monotonic);
-        self.lock.lock() catch return hook.original()(model, frame);
+        self.lock.lock();
         defer self.lock.unlock();
         const count = model.joint_count;
         if (count == 0 or count > max_joints or model.joints == 0 or !self.fitJoints(count)) return hook.original()(model, frame);
@@ -374,7 +374,7 @@ pub const Posing = struct {
     }
 
     fn forget(self: *Posing) void {
-        self.lock.lock() catch return;
+        self.lock.lock();
         defer self.lock.unlock();
         self.known.clearRetainingCapacity();
         self.changes.clearRetainingCapacity();

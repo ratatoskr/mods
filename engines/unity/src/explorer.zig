@@ -1,8 +1,6 @@
-//! Unity in the Workbench's World: the game's GameObjects as a tree, and the picked one's Transform and
-//! components with their C# fields, which can be changed. Everything Unity's asked happens in a tick
-//! on Unity's main thread, and only while the panel's open. The panel draws on the Workbench's own
-//! thread from what the tick last published, and its changes go back through a queue the tick works
-//! through. The tree's walked a slice a tick, so a big scene never holds up a frame for long.
+//! Unity in the Workbench's World: GameObjects as a tree, and the picked one's components and fields.
+//! A main-thread tick asks Unity while the panel's open, a slice of the tree at a time, and publishes
+//! what the panel draws; edits come back through a queue. Classes are looked up by a task on a worker.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -10,7 +8,7 @@ const schema = @import("schema").Unity;
 
 const engine_ = @import("engine.zig");
 const Engine = engine_.Engine;
-const Object = engine_.Object;
+const Handle = engine_.Handle;
 const Scene = @import("scene.zig").Scene;
 const Local = @import("posing.zig").Local;
 
@@ -19,12 +17,9 @@ const W = sdk.api.wraith;
 const Vec3 = sdk.math.Vec3;
 const Quat = sdk.math.Quat;
 const Mat4 = sdk.math.Mat4;
-const local = sdk.mem.Memory.local;
 const gpa = std.heap.smp_allocator;
 const log = sdk.log.scoped(.unity);
 const word = @sizeOf(usize);
-const array_length = 3 * word;
-const array_items = 4 * word;
 
 /// Asked again this often while it's open
 const tree_every_ns = 2 * std.time.ns_per_s;
@@ -35,58 +30,56 @@ const walk_budget_ns = std.time.ns_per_ms;
 const max_nodes = 100_000;
 const max_components = 64;
 const max_fields = 128;
-/// Field types looked up a refresh, since each asks the game's runtime
-const max_new_types = 16;
 /// Most a filter lists
 const max_matches = 500;
 
 /// Unity's engine calls for it, found like `Engine`'s.
 const Calls = struct {
-    find_objects: *const fn (?*Object, bool) callconv(.c) ?*Object,
-    parent: *const fn (*Object) callconv(.c) ?*Object,
-    child_count: *const fn (*Object) callconv(.c) i32,
-    child: *const fn (*Object, i32) callconv(.c) ?*Object,
-    sibling_index: *const fn (*Object) callconv(.c) i32,
-    game_object: *const fn (*Object) callconv(.c) ?*Object,
-    active_self: *const fn (*Object) callconv(.c) bool,
-    active_in_hierarchy: *const fn (*Object) callconv(.c) bool,
-    set_active: *const fn (*Object, bool) callconv(.c) void,
-    /// `GetComponentsInternal(type, useSearchTypeAsArrayReturnType, recursive, includeInactive, reverse, resultList)`
-    components: *const fn (*Object, ?*Object, bool, bool, bool, bool, ?*Object) callconv(.c) ?*Object,
-    get_local_position: *const fn (*Object, *Vec3) callconv(.c) void,
-    set_local_position: *const fn (*Object, *const Vec3) callconv(.c) void,
-    get_local_rotation: *const fn (*Object, *Quat) callconv(.c) void,
-    set_local_rotation: *const fn (*Object, *const Quat) callconv(.c) void,
-    get_local_scale: *const fn (*Object, *Vec3) callconv(.c) void,
-    set_local_scale: *const fn (*Object, *const Vec3) callconv(.c) void,
+    parent: *const fn (Handle) callconv(.c) Handle,
+    child_count: *const fn (Handle) callconv(.c) i32,
+    child: *const fn (Handle, i32) callconv(.c) Handle,
+    sibling_index: *const fn (Handle) callconv(.c) i32,
+    game_object: *const fn (Handle) callconv(.c) Handle,
+    active_self: *const fn (Handle) callconv(.c) bool,
+    active_in_hierarchy: *const fn (Handle) callconv(.c) bool,
+    set_active: *const fn (Handle, bool) callconv(.c) void,
+    /// `GetComponentsInternal(type, useSearchTypeAsArrayReturnType, recursive, includeInactive, reverse, resultList)`,
+    /// without `resultList` from Unity 7.
+    components: *const fn (Handle, engine_.TypeArg, bool, bool, bool, bool, usize) callconv(.c) engine_.List,
+    get_local_position: *const fn (Handle, *Vec3) callconv(.c) void,
+    set_local_position: *const fn (Handle, *const Vec3) callconv(.c) void,
+    get_local_rotation: *const fn (Handle, *Quat) callconv(.c) void,
+    set_local_rotation: *const fn (Handle, *const Quat) callconv(.c) void,
+    get_local_scale: *const fn (Handle, *Vec3) callconv(.c) void,
+    set_local_scale: *const fn (Handle, *const Vec3) callconv(.c) void,
+
+    const locals = @import("posing.zig").local_names;
 
     const names = .{
-        .find_objects = .{ "UnityEngine.Object", "FindObjectsOfType" },
         .parent = .{ "UnityEngine.Transform", "GetParent", "get_parentInternal" },
         .child_count = .{ "UnityEngine.Transform", "get_childCount" },
         .child = .{ "UnityEngine.Transform", "GetChild" },
         .sibling_index = .{ "UnityEngine.Transform", "GetSiblingIndex" },
-        .game_object = .{ "UnityEngine.Component", "get_gameObject" },
+        .game_object = .{ "UnityEngine.Component", "get_gameObject", "GetGameObject" },
         .active_self = .{ "UnityEngine.GameObject", "get_activeSelf" },
         .active_in_hierarchy = .{ "UnityEngine.GameObject", "get_activeInHierarchy" },
         .set_active = .{ "UnityEngine.GameObject", "SetActive" },
         .components = .{ "UnityEngine.GameObject", "GetComponentsInternal" },
-        .get_local_position = .{ "UnityEngine.Transform", "get_localPosition_Injected", "INTERNAL_get_localPosition" },
-        .set_local_position = .{ "UnityEngine.Transform", "set_localPosition_Injected", "INTERNAL_set_localPosition" },
-        .get_local_rotation = .{ "UnityEngine.Transform", "get_localRotation_Injected", "INTERNAL_get_localRotation" },
-        .set_local_rotation = .{ "UnityEngine.Transform", "set_localRotation_Injected", "INTERNAL_set_localRotation" },
-        .get_local_scale = .{ "UnityEngine.Transform", "get_localScale_Injected", "INTERNAL_get_localScale" },
-        .set_local_scale = .{ "UnityEngine.Transform", "set_localScale_Injected", "INTERNAL_set_localScale" },
+        .get_local_position = locals.get_local_position,
+        .set_local_position = locals.set_local_position,
+        .get_local_rotation = locals.get_local_rotation,
+        .set_local_rotation = locals.set_local_rotation,
+        .get_local_scale = locals.get_local_scale,
+        .set_local_scale = locals.set_local_scale,
     };
 };
 
-/// A GameObject, by its Transform. Natives are Unity's own objects, which go to 0 in the C# ones
-/// once Unity destroys them.
+/// A GameObject, by its Transform. Stamps tell it's still the object it was, as it may be long gone.
 pub const Target = struct {
-    transform: usize = 0,
-    native: usize = 0,
-    object: usize = 0,
-    object_native: usize = 0,
+    transform: Handle = .none,
+    stamp: usize = 0,
+    object: Handle = .none,
+    object_stamp: usize = 0,
 };
 
 pub const Node = struct {
@@ -97,7 +90,7 @@ pub const Node = struct {
     first_child: i32 = -1,
     next: i32 = -1,
     sibling: i32,
-    parent_native: usize,
+    parent_transform: Handle,
 };
 
 pub const Tree = struct {
@@ -116,7 +109,7 @@ pub const FieldValue = union(enum) {
     number: f64,
     text: []const u8,
     floats: [4]f32,
-    /// A struct's or object's address, or 0 for null
+    /// A struct's or object's address, or 0 for null, as it was read
     address: usize,
     /// Its type hasn't been looked up yet
     unknown,
@@ -134,8 +127,8 @@ pub const Field = struct {
 
 pub const Component = struct {
     class: []const u8,
-    object: usize,
-    native: usize,
+    object: Handle,
+    stamp: usize,
     fields: []const Field,
 };
 
@@ -175,8 +168,8 @@ const Action = union(enum) {
     /// All of it, from the gizmo
     set_transform: struct { target: Target, local: Local },
     /// Plain bytes in a component: numbers, flags, enums and float structs
-    set_bytes: struct { component: usize, native: usize, offset: usize, bytes: [16]u8, len: u8 },
-    set_text: struct { component: usize, native: usize, field: Text, text: Text },
+    set_bytes: struct { component: Handle, stamp: usize, offset: usize, bytes: [16]u8, len: u8 },
+    set_text: struct { component: Handle, stamp: usize, field: Text, text: Text },
     focus: Target,
     /// It and what's under it, for the clipboard
     copy: Target,
@@ -203,23 +196,24 @@ pub const gizmo_tools = [_][:0]const u8{ "No gizmo", "Move", "Rotate", "Scale" }
 
 /// A tree being walked, a slice a tick.
 const Walk = struct {
-    array: *Object,
+    /// Before Unity 7 held through their array
+    transforms: std.ArrayList(Handle) = .empty,
     hold: u32,
-    count: usize,
     at: usize = 0,
     a: std.mem.Allocator,
     nodes: std.ArrayList(Node) = .empty,
 };
 
 pub const Explorer = struct {
+    ctx: *sdk.Context = undefined,
     managed: W.Managed = undefined,
     engine: *const Engine = undefined,
     scene: *Scene = undefined,
     calls: Calls = undefined,
     tools: ?W.FreeCamera = null,
     ticks: ?sdk.Lease = null,
-    transform_type: usize = 0,
-    component_type: usize = 0,
+    transform_type: engine_.TypeArg = .none,
+    component_type: engine_.TypeArg = .none,
     tick_sub: ?sdk.threads.Subscription = null,
     /// For others' panels that name `unity` as their parent
     holder: sdk.workbench.Holder = .{ .options = .{ .title = "Unity", .kind = "unity" } },
@@ -247,14 +241,25 @@ pub const Explorer = struct {
     selected: ?Target = null,
     /// On the selected Transform and GameObject
     selected_holds: [2]u32 = .{ 0, 0 },
-    by_native: std.AutoHashMapUnmanaged(usize, i32) = .empty,
-    types_arena: std.heap.ArenaAllocator = .init(gpa),
-    class_fields: std.StringHashMapUnmanaged([]const FieldInfo) = .empty,
+    by_transform: std.AutoHashMapUnmanaged(Handle, i32) = .empty,
     /// Class names by an object's first word, its class or vtable, so a copy asks once a class
     class_names: std.AutoHashMapUnmanaged(usize, []const u8) = .empty,
     copies: u32 = 0,
     unpublished_copy: ?Copied = null,
+
+    // Game thread and the lookup task, under `types_lock`
+    types_lock: sdk.sync.RwLock = .{},
+    types_arena: std.heap.ArenaAllocator = .init(gpa),
+    class_fields: std.StringHashMapUnmanaged([]const FieldInfo) = .empty,
     types: std.StringHashMapUnmanaged(TypeInfo) = .empty,
+    /// Every class and type the tick's wanted, so each is looked up once
+    asked: std.StringHashMapUnmanaged(void) = .empty,
+    want_fields: std.ArrayList([]const u8) = .empty,
+    want_types: std.ArrayList([]const u8) = .empty,
+    /// The task's running
+    looking: bool = false,
+    /// It's found more since the details were last read
+    found_more: sdk.atomic.Value(bool) = .init(false),
 
     // Workbench thread from here down
     filter: [128:0]u8 = @splat(0),
@@ -276,15 +281,15 @@ pub const Explorer = struct {
 
     /// Blocks while the game's runtime looks, so not on the render thread. Panel and all, or
     /// nothing if this Unity's missing what it needs.
-    pub fn start(self: *Explorer, engine: *const Engine, scene: *Scene, managed: W.Managed, tools: ?W.FreeCamera, ticks: ?sdk.Lease) !void {
-        self.* = .{ .engine = engine, .scene = scene, .managed = managed, .tools = tools, .ticks = ticks };
+    pub fn start(self: *Explorer, ctx: *sdk.Context, engine: *const Engine, scene: *Scene, managed: W.Managed, tools: ?W.FreeCamera, ticks: ?sdk.Lease) !void {
+        self.* = .{ .ctx = ctx, .engine = engine, .scene = scene, .managed = managed, .tools = tools, .ticks = ticks };
         var missing: []const u8 = "";
         self.calls = engine_.findCalls(Calls, Calls.names, managed, &missing) catch |err| {
             log.warn("Nothing in the Workbench's World, since this Unity's missing {s}", .{missing});
             return err;
         };
-        self.transform_type = try managed.typeObject("UnityEngine.Transform");
-        self.component_type = try managed.typeObject("UnityEngine.Component");
+        self.transform_type = try engine_.typeArg(managed, "UnityEngine.Transform");
+        self.component_type = try engine_.typeArg(managed, "UnityEngine.Component");
         self.tick_sub = try sdk.threads.onTick(self, tick);
         self.addTabs() catch |err| {
             if (self.tab) |t| t.remove();
@@ -316,11 +321,14 @@ pub const Explorer = struct {
         if (self.walk) |*w| self.endWalk(w);
         self.walk = null;
         self.unhold();
-        self.by_native.deinit(gpa);
+        self.by_transform.deinit(gpa);
         self.class_fields.deinit(gpa);
         self.class_names.deinit(gpa);
         self.copied.deinit();
         self.types.deinit(gpa);
+        self.asked.deinit(gpa);
+        self.want_fields.deinit(gpa);
+        self.want_types.deinit(gpa);
         self.types_arena.deinit();
         self.tree.deinit();
         self.details.deinit();
@@ -335,6 +343,7 @@ pub const Explorer = struct {
         const ticks = self.ticks orelse return;
         if (!ticks.held()) return;
         for (self.actions.drain()) |a| self.apply(a);
+        if (self.found_more.swap(false, .acquire)) self.details_due = 0;
         if (self.unpublished_copy) |c| {
             if (self.copied.publish(c)) self.unpublished_copy = null;
         }
@@ -363,9 +372,7 @@ pub const Explorer = struct {
     fn tickGizmo(self: *Explorer) void {
         const g = self.gizmo orelse return;
         const picked = self.selected;
-        const transform: ?*Object = if (picked) |t| @ptrFromInt(t.transform) else null;
-        // Held, so a plain read's fine
-        const live = if (picked) |t| self.scene.nativeOf(transform.?) == t.native else false;
+        const live = if (picked) |t| engine_.same(t.transform, t.stamp) else false;
         if (self.gizmo_tool.load(.monotonic) == 0 or !self.panelOpen() or !live) {
             if (self.gizmo_shown) g.hide();
             self.gizmo_shown = false;
@@ -375,12 +382,13 @@ pub const Explorer = struct {
         self.gizmo_shown = true;
         var world: Mat4 = .identity;
         var parent: Mat4 = .identity;
-        if (self.calls.parent(transform.?)) |p| self.engine.local_to_world(p, &parent);
+        const transform = picked.?.transform;
+        if (engine_.some(self.calls.parent(transform))) |p| self.engine.local_to_world(p, &parent);
         if (g.moved()) |m| {
             // Unity sets transforms by their parents', so take the parent's off
             if (parent.inverse()) |from_parent| self.apply(.{ .set_transform = .{ .target = picked.?, .local = .of(m.mul(from_parent)) } });
         }
-        self.engine.local_to_world(transform.?, &world);
+        self.engine.local_to_world(transform, &world);
         g.place(world);
     }
 
@@ -391,35 +399,29 @@ pub const Explorer = struct {
 
     fn startWalk(self: *Explorer) void {
         // On the stack, where the garbage collector sees it, till it's held
-        const array = self.calls.find_objects(@ptrFromInt(self.transform_type), true) orelse return;
-        const hold = self.managed.hold(@intFromPtr(array)) catch return;
-        const count = @min(local.load(usize, @intFromPtr(array) + array_length) catch 0, max_nodes);
-        self.walk = .{ .array = array, .hold = hold, .count = count, .a = self.tree.next() };
-        self.walk.?.nodes.ensureTotalCapacity(self.walk.?.a, count) catch {};
+        const list = self.scene.finder.objects(self.transform_type, true);
+        defer list.deinit();
+        var w: Walk = .{ .hold = list.hold(self.managed), .a = self.tree.next() };
+        list.read(gpa, &w.transforms, max_nodes) catch {};
+        w.nodes.ensureTotalCapacity(w.a, w.transforms.items.len) catch {};
+        self.walk = w;
     }
 
     fn walkSome(self: *Explorer, w: *Walk) void {
         const started = sdk.timing.now();
-        const items: [*]const ?*Object = @ptrFromInt(@intFromPtr(w.array) + array_items);
-        while (w.at < w.count) {
+        while (w.at < w.transforms.items.len) {
             if (w.at % 32 == 0 and sdk.timing.now() - started > walk_budget_ns) return;
-            const t = items[w.at] orelse {
-                w.at += 1;
-                continue;
-            };
+            const t = w.transforms.items[w.at];
             w.at += 1;
-            const native = self.scene.nativeOf(t);
-            if (native == 0) continue;
-            const go = self.calls.game_object(t) orelse continue;
-            const go_native = self.scene.nativeOf(go);
-            const parent: usize = if (self.calls.parent(t)) |p| self.scene.nativeOf(p) else 0;
-            const name = self.scene.nameOf(go, go_native);
+            if (!engine_.alive(t)) continue;
+            const go = engine_.some(self.calls.game_object(t)) orelse continue;
+            const name = self.scene.nameBy(go, t);
             w.nodes.append(w.a, .{
-                .target = .{ .transform = @intFromPtr(t), .native = native, .object = @intFromPtr(go), .object_native = go_native },
+                .target = .{ .transform = t, .stamp = engine_.stampOf(t), .object = go, .object_stamp = engine_.stampOf(go) },
                 .name = w.a.dupe(u8, name.get()) catch "",
                 .active = self.calls.active_self(go),
                 .sibling = self.calls.sibling_index(t),
-                .parent_native = parent,
+                .parent_transform = self.calls.parent(t),
             }) catch break;
         }
         const tree = self.link(w);
@@ -429,15 +431,16 @@ pub const Explorer = struct {
     }
 
     fn endWalk(self: *Explorer, w: *Walk) void {
-        self.managed.release(w.hold);
+        engine_.release(self.managed, w.hold);
+        w.transforms.deinit(gpa);
     }
 
-    /// Children in Unity's order under their parents, by their natives.
+    /// Children in Unity's order under their parents.
     fn link(self: *Explorer, w: *Walk) Tree {
         const nodes = w.nodes.items;
-        self.by_native.clearRetainingCapacity();
-        for (nodes, 0..) |n, i| self.by_native.put(gpa, n.target.native, @intCast(i)) catch {};
-        for (nodes) |*n| n.parent = if (n.parent_native != 0) self.by_native.get(n.parent_native) orelse -1 else -1;
+        self.by_transform.clearRetainingCapacity();
+        for (nodes, 0..) |n, i| self.by_transform.put(gpa, n.target.transform, @intCast(i)) catch {};
+        for (nodes) |*n| n.parent = if (n.parent_transform != .none) self.by_transform.get(n.parent_transform) orelse -1 else -1;
         const order = w.a.alloc(u32, nodes.len) catch return .{ .nodes = nodes, .first_root = -1, .cut = true };
         for (order, 0..) |*o, i| o.* = @intCast(i);
         std.mem.sort(u32, order, nodes, struct {
@@ -462,14 +465,7 @@ pub const Explorer = struct {
                 first_root = at;
             }
         }
-        return .{ .nodes = nodes, .first_root = first_root, .cut = w.count == max_nodes };
-    }
-
-    /// Still the object it was, and not destroyed. For objects that may be long gone, so it checks
-    /// the memory's there first.
-    fn alive(self: *const Explorer, object: usize, native: usize) bool {
-        if (object == 0 or native == 0) return false;
-        return (local.load(usize, object + self.scene.cached_ptr) catch return false) == native;
+        return .{ .nodes = nodes, .first_root = first_root, .cut = w.transforms.items.len == max_nodes };
     }
 
     fn apply(self: *Explorer, action: Action) void {
@@ -477,16 +473,16 @@ pub const Explorer = struct {
             .select => |t| {
                 self.unhold();
                 self.selected = t;
-                self.selected_holds = .{ self.managed.hold(t.transform) catch 0, self.managed.hold(t.object) catch 0 };
+                self.selected_holds = .{ engine_.hold(self.managed, t.transform), engine_.hold(self.managed, t.object) };
                 self.details_due = 0;
             },
-            .set_active => |s| if (self.alive(s.target.object, s.target.object_native)) {
-                self.calls.set_active(@ptrFromInt(s.target.object), s.on);
+            .set_active => |s| if (engine_.same(s.target.object, s.target.object_stamp)) {
+                self.calls.set_active(s.target.object, s.on);
                 self.details_due = 0;
                 self.tree_due = 0;
             },
-            .set_local => |s| if (self.alive(s.target.transform, s.target.native)) {
-                const t: *Object = @ptrFromInt(s.target.transform);
+            .set_local => |s| if (engine_.same(s.target.transform, s.target.stamp)) {
+                const t = s.target.transform;
                 switch (s.what) {
                     .position => self.calls.set_local_position(t, &s.value),
                     .rotation => self.calls.set_local_rotation(t, &fromEuler(s.value)),
@@ -494,29 +490,35 @@ pub const Explorer = struct {
                 }
                 self.details_due = 0;
             },
-            .set_transform => |s| if (self.alive(s.target.transform, s.target.native)) {
-                const t: *Object = @ptrFromInt(s.target.transform);
+            .set_transform => |s| if (engine_.same(s.target.transform, s.target.stamp)) {
+                const t = s.target.transform;
                 self.calls.set_local_position(t, &s.local.position);
                 self.calls.set_local_rotation(t, &s.local.rotation);
                 self.calls.set_local_scale(t, &s.local.scale);
                 self.details_due = 0;
             },
-            .set_bytes => |s| if (self.alive(s.component, s.native)) {
-                const at: [*]u8 = @ptrFromInt(s.component + s.offset);
+            .set_bytes => |s| if (engine_.same(s.component, s.stamp)) {
+                const object = engine_.pin(s.component);
+                defer object.release();
+                if (object.at == 0) return;
+                const at: [*]u8 = @ptrFromInt(object.at + s.offset);
                 @memcpy(at[0..s.len], s.bytes[0..s.len]);
                 self.details_due = 0;
             },
-            .set_text => |s| if (self.alive(s.component, s.native)) {
-                self.managed.setField(s.component, s.field.get(), .{ .kind = .text, .text = s.text.get() }) catch |err| log.warn("Couldn't set {s}: {t}", .{ s.field.get(), err });
+            .set_text => |s| if (engine_.same(s.component, s.stamp)) {
+                const object = engine_.pin(s.component);
+                defer object.release();
+                if (object.at == 0) return;
+                self.managed.setField(object.at, s.field.get(), .{ .kind = .text, .text = s.text.get() }) catch |err| log.warn("Couldn't set {s}: {t}", .{ s.field.get(), err });
                 self.details_due = 0;
             },
-            .focus => |t| if (self.alive(t.transform, t.native)) {
+            .focus => |t| if (engine_.same(t.transform, t.stamp)) {
                 const tools = self.tools orelse return;
                 var at: Vec3 = .{};
-                self.engine.get_position(@ptrFromInt(t.transform), &at);
+                self.engine.get_position(t.transform, &at);
                 tools.focus(at);
             },
-            .copy => |t| if (self.alive(t.transform, t.native)) {
+            .copy => |t| if (engine_.same(t.transform, t.stamp)) {
                 self.copies +%= 1;
                 const c: Copied = .{ .seq = self.copies, .lines = self.hierarchy(self.copied.next(), t) catch &.{} };
                 if (!self.copied.publish(c)) self.unpublished_copy = c;
@@ -532,42 +534,38 @@ pub const Explorer = struct {
     /// its components.
     fn hierarchy(self: *Explorer, a: std.mem.Allocator, top: Target) ![]const []const u8 {
         var lines: std.ArrayList([]const u8) = .empty;
-        try self.copyNode(a, &lines, @ptrFromInt(top.transform), 0);
+        try self.copyNode(a, &lines, top.transform, 0);
         return lines.items;
     }
 
     /// Recursing, so each child's on the stack, where the garbage collector sees it, while it's
     /// asked about.
-    fn copyNode(self: *Explorer, a: std.mem.Allocator, lines: *std.ArrayList([]const u8), t: *Object, depth: u32) !void {
+    fn copyNode(self: *Explorer, a: std.mem.Allocator, lines: *std.ArrayList([]const u8), t: Handle, depth: u32) !void {
         if (lines.items.len >= max_copied or depth > max_copy_depth) {
             if (lines.items.len == max_copied) try lines.append(a, "...and more");
             return;
         }
-        if (self.scene.nativeOf(t) == 0) return;
-        const go = self.calls.game_object(t) orelse return;
+        if (!engine_.alive(t)) return;
+        const go = engine_.some(self.calls.game_object(t)) orelse return;
         var line: std.Io.Writer.Allocating = .init(a);
         const w = &line.writer;
         for (0..depth) |_| try w.writeAll("  ");
-        try w.print("{s}\t{s}\t", .{ self.scene.nameOf(go, self.scene.nativeOf(go)).get(), if (self.calls.active_self(go)) "on" else "off" });
+        try w.print("{s}\t{s}\t", .{ self.scene.nameBy(go, t).get(), if (self.calls.active_self(go)) "on" else "off" });
         try self.writeComponents(w, go);
         try lines.append(a, line.written());
         const n = self.calls.child_count(t);
         var k: i32 = 0;
         while (k < n) : (k += 1) {
-            const child = self.calls.child(t, k) orelse continue;
+            const child = engine_.some(self.calls.child(t, k)) orelse continue;
             try self.copyNode(a, lines, child, depth + 1);
         }
     }
     /// Its components' classes, but the Transform everything has.
-    fn writeComponents(self: *Explorer, w: *std.Io.Writer, go: *Object) !void {
-        // On the stack, where the garbage collector sees it
-        const array = self.calls.components(go, @ptrFromInt(self.component_type), true, false, true, false, null) orelse return;
-        const n = @min(try local.load(usize, @intFromPtr(array) + array_length), max_components);
-        const items: [*]const ?*Object = @ptrFromInt(@intFromPtr(array) + array_items);
+    fn writeComponents(self: *Explorer, w: *std.Io.Writer, go: Handle) !void {
+        var buf: [max_components]Handle = undefined;
         var first = true;
-        for (items[0..n]) |item| {
-            const object = item orelse continue;
-            const name = self.classNameOf(object) orelse continue;
+        for (self.componentsOf(go, &buf)) |component| {
+            const name = self.classNameOf(component) orelse continue;
             if (std.mem.eql(u8, name, "UnityEngine.Transform")) continue;
             if (!first) try w.writeAll(", ");
             first = false;
@@ -575,10 +573,26 @@ pub const Explorer = struct {
         }
     }
 
-    fn classNameOf(self: *Explorer, object: *Object) ?[]const u8 {
-        const class: usize = @as(*const usize, @ptrCast(@alignCast(object))).*;
+    /// A GameObject's components, up to what fits.
+    fn componentsOf(self: *Explorer, go: Handle, buf: []Handle) []Handle {
+        // On the stack, where the garbage collector sees it, as are the C# ones in it
+        const list = self.calls.components(go, self.component_type, true, false, true, false, 0);
+        defer list.deinit();
+        var out: std.ArrayList(Handle) = .initBuffer(buf);
+        list.read(std.mem.Allocator.failing, &out, buf.len) catch {};
+        return out.items;
+    }
+
+    fn classNameOf(self: *Explorer, component: Handle) ?[]const u8 {
+        const object = engine_.pin(component);
+        defer object.release();
+        if (object.at == 0) return null;
+        const class: usize = @as(*const usize, @ptrFromInt(object.at)).*;
         if (self.class_names.get(class)) |n| return n;
-        const name = self.types_arena.allocator().dupe(u8, self.managed.classOf(@intFromPtr(object)) catch return null) catch return null;
+        const got = self.managed.classOf(object.at) catch return null;
+        self.types_lock.lock();
+        defer self.types_lock.unlock();
+        const name = self.types_arena.allocator().dupe(u8, got) catch return null;
         self.class_names.put(gpa, class, name) catch {};
         return name;
     }
@@ -590,13 +604,13 @@ pub const Explorer = struct {
 
     fn readDetails(self: *Explorer, a: std.mem.Allocator) Details {
         const t = self.selected.?;
-        if (!self.alive(t.transform, t.native) or !self.alive(t.object, t.object_native)) return .{ .target = t, .gone = true };
-        const transform: *Object = @ptrFromInt(t.transform);
-        const go: *Object = @ptrFromInt(t.object);
+        if (!engine_.same(t.transform, t.stamp) or !engine_.same(t.object, t.object_stamp)) return .{ .target = t, .gone = true };
+        const transform = t.transform;
+        const go = t.object;
         var d: Details = .{
             .target = t,
             .gone = false,
-            .name = a.dupe(u8, self.scene.nameOf(go, t.object_native).get()) catch "",
+            .name = a.dupe(u8, self.scene.nameBy(go, transform).get()) catch "",
             .active = self.calls.active_self(go),
             .in_hierarchy = self.calls.active_in_hierarchy(go),
         };
@@ -609,25 +623,24 @@ pub const Explorer = struct {
         return d;
     }
 
-    fn readComponents(self: *Explorer, a: std.mem.Allocator, go: *Object) ![]const Component {
-        // On the stack, where the garbage collector sees it
-        const array = self.calls.components(go, @ptrFromInt(self.component_type), true, false, true, false, null) orelse return &.{};
-        const n = @min(try local.load(usize, @intFromPtr(array) + array_length), max_components);
-        const items: [*]const ?*Object = @ptrFromInt(@intFromPtr(array) + array_items);
+    fn readComponents(self: *Explorer, a: std.mem.Allocator, go: Handle) ![]const Component {
+        var buf: [max_components]Handle = undefined;
         var out: std.ArrayList(Component) = .empty;
-        var new_types: u32 = 0;
-        for (items[0..n]) |item| {
-            const object = item orelse continue;
-            const address = @intFromPtr(object);
+        for (self.componentsOf(go, &buf)) |component| {
+            const object = engine_.pin(component);
+            defer object.release();
+            const address = object.at;
+            if (address == 0) continue;
             const class = a.dupe(u8, self.managed.classOf(address) catch continue) catch continue;
-            const infos = self.fieldsOf(class) catch &.{};
+            // Empty till the task's looked it up
+            const infos = self.fieldsOf(class) orelse &.{};
             const fields = try a.alloc(Field, @min(infos.len, max_fields));
             for (fields, infos[0..fields.len]) |*f, info| {
-                const ti = self.typeOf(info.type, &new_types);
+                const ti = self.typeOf(info.type);
                 f.* = .{ .name = info.name, .type = info.type, .kind = if (ti) |x| x.kind else .reference, .offset = info.offset, .size = if (ti) |x| x.size else 0, .value = .unknown };
                 if (ti != null) f.value = readValue(a, address + info.offset, f.kind, f.size);
             }
-            try out.append(a, .{ .class = class, .object = address, .native = self.scene.nativeOf(object), .fields = fields });
+            try out.append(a, .{ .class = class, .object = component, .stamp = engine_.stampOf(component), .fields = fields });
         }
         return out.items;
     }
@@ -639,43 +652,91 @@ pub const Explorer = struct {
         return false;
     }
 
-    /// Kept for good, since a class's fields don't change.
-    fn fieldsOf(self: *Explorer, class: []const u8) ![]const FieldInfo {
+    /// A class's fields and its parents', kept for good. Null till the task's looked them up.
+    fn fieldsOf(self: *Explorer, class: []const u8) ?[]const FieldInfo {
+        self.types_lock.lock();
+        defer self.types_lock.unlock();
         if (self.class_fields.get(class)) |f| return f;
-        const a = self.types_arena.allocator();
-        var out: std.ArrayList(FieldInfo) = .empty;
-        var name = try a.dupe(u8, class);
-        const key = name;
-        var depth: u32 = 0;
-        while (!isBase(name) and depth < 16) : (depth += 1) {
-            // Copied before the next call into Wraith, which reuses what it gave back
-            for (self.managed.fields(name) catch break) |f| {
-                if (f.is_static or f.literal) continue;
-                try out.append(a, .{ .name = try a.dupe(u8, f.name), .type = try a.dupe(u8, f.type), .offset = f.offset });
-            }
-            const info = self.managed.find(name) catch break;
-            if (info.parent.len == 0) break;
-            name = try a.dupe(u8, info.parent);
-        }
-        try self.class_fields.put(gpa, key, out.items);
-        return out.items;
+        self.want(&self.want_fields, class);
+        return null;
     }
 
-    /// Null if it hasn't been looked up, and this refresh has looked up enough.
-    fn typeOf(self: *Explorer, type_name: []const u8, new_types: *u32) ?TypeInfo {
+    /// Null till the task's looked it up.
+    fn typeOf(self: *Explorer, type_name: []const u8) ?TypeInfo {
         if (plainKind(type_name)) |k| return .{ .kind = k, .size = 0 };
+        self.types_lock.lock();
+        defer self.types_lock.unlock();
         if (self.types.get(type_name)) |t| return t;
-        if (new_types.* >= max_new_types) return null;
-        new_types.* += 1;
-        const info: TypeInfo = if (self.managed.find(type_name)) |c| blk: {
+        self.want(&self.want_types, type_name);
+        return null;
+    }
+
+    /// Under `types_lock`. Starts the task if it isn't going.
+    fn want(self: *Explorer, list: *std.ArrayList([]const u8), name: []const u8) void {
+        if (self.asked.contains(name)) return;
+        const key = self.types_arena.allocator().dupe(u8, name) catch return;
+        self.asked.put(gpa, key, {}) catch return;
+        list.append(gpa, key) catch return;
+        if (self.looking) return;
+        self.ctx.spawn(lookUp, .{self}) catch return;
+        self.looking = true;
+    }
+
+    // The lookup task
+
+    /// Looks up what the tick's wanted, on a worker, till there's nothing left.
+    fn lookUp(self: *Explorer) !void {
+        try sdk.threads.toWorker(self.ctx.io);
+        while (true) {
+            const fields, const name = blk: {
+                self.types_lock.lock();
+                defer self.types_lock.unlock();
+                if (self.want_fields.pop()) |n| break :blk .{ true, n };
+                if (self.want_types.pop()) |n| break :blk .{ false, n };
+                self.looking = false;
+                return;
+            };
+            if (fields) self.lookUpFields(name) else self.lookUpType(name);
+            self.found_more.store(true, .release);
+        }
+    }
+
+    fn lookUpFields(self: *Explorer, class: []const u8) void {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var out: std.ArrayList(FieldInfo) = .empty;
+        var name = class;
+        var depth: u32 = 0;
+        while (!isBase(name) and depth < 16) : (depth += 1) {
+            for (engine_.lookup.fields(a, self.managed, name) catch break) |f| {
+                if (f.is_static or f.literal) continue;
+                out.append(a, .{ .name = f.name, .type = f.type, .offset = f.offset }) catch break;
+            }
+            const info = engine_.lookup.find(a, self.managed, name) catch break;
+            if (info.parent.len == 0) break;
+            name = info.parent;
+        }
+        self.types_lock.lock();
+        defer self.types_lock.unlock();
+        const kept = self.types_arena.allocator();
+        const list = kept.alloc(FieldInfo, out.items.len) catch return;
+        for (list, out.items) |*k, f| k.* = .{ .name = kept.dupe(u8, f.name) catch "", .type = kept.dupe(u8, f.type) catch "", .offset = f.offset };
+        self.class_fields.put(gpa, class, list) catch {};
+    }
+
+    fn lookUpType(self: *Explorer, type_name: []const u8) void {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const info: TypeInfo = if (engine_.lookup.find(arena.allocator(), self.managed, type_name)) |c| blk: {
             if (!c.value_type) break :blk .{ .kind = .reference, .size = 0 };
             const bytes = c.size -| 2 * word;
             if (std.mem.eql(u8, c.parent, "System.Enum") and (bytes == 1 or bytes == 2 or bytes == 4 or bytes == 8)) break :blk .{ .kind = .enumeration, .size = @intCast(bytes) };
             break :blk .{ .kind = .structure, .size = 0 };
         } else |_| .{ .kind = .reference, .size = 0 };
-        const key = self.types_arena.allocator().dupe(u8, type_name) catch return info;
-        self.types.put(gpa, key, info) catch {};
-        return info;
+        self.types_lock.lock();
+        defer self.types_lock.unlock();
+        self.types.put(gpa, type_name, info) catch {};
     }
 
     // The Workbench's thread
@@ -718,8 +779,8 @@ pub const Explorer = struct {
 
     fn drawNode(self: *Explorer, tree: *const Tree, i: usize) void {
         const n = &tree.nodes[i];
-        const node = ui.pickNode(ui.format("{s}###{x}", .{ if (n.name.len > 0) n.name else "(no name)", n.target.native }), .{
-            .picked = n.target.native == self.picked.native,
+        const node = ui.pickNode(ui.format("{s}###{x}", .{ if (n.name.len > 0) n.name else "(no name)", @intFromEnum(n.target.transform) }), .{
+            .picked = n.target.transform == self.picked.transform,
             .leaf = n.first_child < 0,
             .dim = !n.active,
         });
@@ -741,7 +802,7 @@ pub const Explorer = struct {
             }
             shown += 1;
             const parent = if (n.parent >= 0) tree.nodes[@intCast(n.parent)].name else "";
-            if (ui.selectable(ui.format("{s}  {s}###{x}", .{ n.name, parent, n.target.native }), n.target.native == self.picked.native)) self.pick(n.target);
+            if (ui.selectable(ui.format("{s}  {s}###{x}", .{ n.name, parent, @intFromEnum(n.target.transform) }), n.target.transform == self.picked.transform)) self.pick(n.target);
         }
         if (shown == 0) ui.textDisabled("Nothing's called that.", .{});
     }
@@ -757,12 +818,12 @@ pub const Explorer = struct {
         _ = tree;
         var menu = ui.commands("scene", .{});
         defer menu.end();
-        const any = self.picked.native != 0;
+        const any = self.picked.transform != .none;
         if (menu.item(.{ .label = "Orbit the camera round it", .enabled = any and self.tools != null, .default = true, .tooltip = "The free camera takes over and orbits where it is" })) self.actions.push(.{ .focus = self.picked });
         if (menu.item(.{ .label = "Turn on or off", .enabled = any, .tooltip = "Its GameObject's SetActive" })) {
             const on = if (self.details.read()) |d| blk: {
                 defer d.end();
-                break :blk if (d.value.target.native == self.picked.native) !d.value.active else true;
+                break :blk if (d.value.target.transform == self.picked.transform) !d.value.active else true;
             } else true;
             self.actions.push(.{ .set_active = .{ .target = self.picked, .on = on } });
         }
@@ -784,11 +845,11 @@ pub const Explorer = struct {
     }
 
     fn drawInspector(self: *Explorer) void {
-        if (self.picked.native == 0) return ui.textDisabled("Pick something in the tree to see what's on it.", .{});
+        if (self.picked.transform == .none) return ui.textDisabled("Pick something in the tree to see what's on it.", .{});
         const reading = self.details.read() orelse return ui.textDisabled("Asking Unity...", .{});
         defer reading.end();
         const d = reading.value;
-        if (d.target.native != self.picked.native) return ui.textDisabled("Asking Unity...", .{});
+        if (d.target.transform != self.picked.transform) return ui.textDisabled("Asking Unity...", .{});
         if (d.gone) return ui.textDisabled("It's gone. Unity's destroyed it since.", .{});
 
         var active = d.active;
@@ -846,7 +907,7 @@ pub const Explorer = struct {
     }
 
     fn dragLocal(self: *Explorer, d: *const Details, label: [:0]const u8, what: @FieldType(@FieldType(Action, "set_local"), "what"), value: Vec3, speed: f32) void {
-        const key = std.hash.Wyhash.hash(d.target.native, label);
+        const key = std.hash.Wyhash.hash(@intFromEnum(d.target.transform), label);
         var v = if (self.held_key == key) Vec3{ .x = self.held_floats[0], .y = self.held_floats[1], .z = self.held_floats[2] } else value;
         ui.setNextItemWidth(ui.fill);
         const changed = ui.drag(ui.format("{s}", .{label}), &v, speed);
@@ -882,7 +943,7 @@ pub const Explorer = struct {
     }
 
     fn drawValue(self: *Explorer, comp: *const Component, f: *const Field) void {
-        const key = std.hash.Wyhash.hash(comp.native, f.name);
+        const key = std.hash.Wyhash.hash(@intFromEnum(comp.object), f.name);
         const held = self.held_key == key;
         switch (f.value) {
             .unknown => ui.textDisabled("...", .{}),
@@ -930,7 +991,7 @@ pub const Explorer = struct {
                     self.held_key = key;
                 } else if (held) self.held_key = 0;
                 // Each change makes a C# string, so it's set once it's left
-                if (ui.isItemDeactivatedAfterEdit()) self.actions.push(.{ .set_text = .{ .component = comp.object, .native = comp.native, .field = .init(f.name), .text = .init(std.mem.sliceTo(buf, 0)) } });
+                if (ui.isItemDeactivatedAfterEdit()) self.actions.push(.{ .set_text = .{ .component = comp.object, .stamp = comp.stamp, .field = .init(f.name), .text = .init(std.mem.sliceTo(buf, 0)) } });
             },
             .floats => |fl| {
                 const n: usize = switch (f.kind) {
@@ -955,7 +1016,7 @@ pub const Explorer = struct {
     }
 
     fn setBytes(self: *Explorer, comp: *const Component, f: *const Field, bytes: []const u8) void {
-        var a: Action = .{ .set_bytes = .{ .component = comp.object, .native = comp.native, .offset = f.offset, .bytes = undefined, .len = @intCast(@min(bytes.len, 16)) } };
+        var a: Action = .{ .set_bytes = .{ .component = comp.object, .stamp = comp.stamp, .offset = f.offset, .bytes = undefined, .len = @intCast(@min(bytes.len, 16)) } };
         @memcpy(a.set_bytes.bytes[0..a.set_bytes.len], bytes[0..a.set_bytes.len]);
         self.actions.push(a);
     }
