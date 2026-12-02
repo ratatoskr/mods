@@ -72,3 +72,11 @@ struct Skeleton {
     [0xA0]
     u16* lookup;
 }
+
+// The fade for characters near the camera, or between it and the player.
+struct NearCameraFade {
+    // Not a function: as each frame's fade job's set up, just after whether it's on is read into al.
+    // Off, the job puts every character back to seen
+    [Sig("0F B6 05 ?? ?? ?? ?? 24 01 88 43 ?? 0F B6 05 ?? ?? ?? ?? 24 01 88 43", Offset(7))]
+    void readOn();
+}

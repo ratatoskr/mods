@@ -501,7 +501,7 @@ pub const Camera = struct {
         };
         const before = state;
         const id = self.idOf(camera);
-        sdk.scene.setSpace(id, space);
+        sdk.game.setWorld(space);
         tools.steer(id, &state);
         if (std.meta.eql(state, before)) {
             // The free camera let go. Put the game's back, for games that don't set it every frame
@@ -571,7 +571,7 @@ pub fn publishView(e: *const Engine, entity: u64, camera: *Object) void {
 }
 
 /// Unity's world: Y up, left-handed, looking down +Z.
-const space: sdk.scene.Space = .{ .up = .pos_y, .look = .pos_z, .left_handed = true, .metre = 1 };
+const space: sdk.game.World = .{ .up = .pos_y, .look = .pos_z, .left_handed = true, .metre = 1 };
 
 /// Unity's view is mirrored, from its left-handed world to an OpenGL camera that looks down -z with
 /// depth from -1 to 1. The gizmo works out which half of its rings faces the camera from the view

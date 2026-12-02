@@ -562,7 +562,7 @@ fn steerWith(tools: anytype, io: Io, off: Offsets, params: usize, view: View) ?P
         .fov = std.math.degreesToRadians(from.fov),
     };
     const before = state;
-    sdk.scene.setSpace(view.id, space);
+    sdk.game.setWorld(space);
     tools.steer(view.id, &state);
     if (std.meta.eql(state, before)) {
         if (view.pose == null) return game;
@@ -589,7 +589,7 @@ fn publish(loop: *const Loop, entity: u64, pose: Pose) void {
 }
 
 /// Unreal's world: Z up, left-handed, looking down +X, in centimetres.
-const space: sdk.scene.Space = .{ .up = .pos_z, .look = .pos_x, .left_handed = true, .metre = metre };
+const space: sdk.game.World = .{ .up = .pos_z, .look = .pos_x, .left_handed = true, .metre = metre };
 
 fn viewOf(pose: Pose, aspect: f32) struct { view: Mat4, projection: Mat4 } {
     const forward = pose.rotation.rotate(.{ .x = 1 });

@@ -9,7 +9,7 @@ const math = sdk.math;
 
 /// Z up and right-handed, with yaw 0 facing +Y.
 const entity = 0;
-const space: sdk.scene.Space = .{ .up = .pos_z, .look = .pos_y, .left_handed = false, .metre = 1 };
+const space: sdk.game.World = .{ .up = .pos_z, .look = .pos_y, .left_handed = false, .metre = 1 };
 const up: math.Vec3 = .init(0, 0, 1);
 
 pub fn Camera(comptime G: type, comptime Speed: type) type {
@@ -82,7 +82,7 @@ pub fn Camera(comptime G: type, comptime Speed: type) type {
             if (steered) camera.roll = roll;
             const built = fovOf(camera.proj) orelse return;
             if (f > 0) self.fov_scale = built / f;
-            sdk.scene.setSpace(entity, space);
+            sdk.game.setWorld(space);
             sdk.scene.setCamera(entity, camera.view, camera.proj, .{ .fov = built, .near = camera.near, .far = camera.far });
         }
 

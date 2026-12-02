@@ -162,12 +162,22 @@ pub fn Posing(comptime G: type) type {
                 const parent: ?usize = if (bone.parent >= 0) @intCast(bone.parent) else null;
                 own.* = gamePlace(w, if (ours_in) fix else .identity, if (parent) |p| worked[p] else null, if (parent) |p| game[p] else null) orelse w;
             }
-            @memcpy(posed, game);
+            // Relative to the model's node, at the top, which the game moves it by
+            const to_world = if (game[0].inverse() != null) game[0] else Mat4.identity;
+            const from_world = to_world.inverse().?;
+            for (posed, game) |*p, g| p.* = g.mul(from_world);
 
             var name_buf: [48]u8 = undefined;
             const id = sdk.scene.character(@intFromPtr(object));
-            sdk.scene.setSkeleton(id, nameOf(&name_buf, object, model), .identity, bones);
+            // Where the player's moved it
+            var placed = to_world;
+            const moved = self.service.place(id, &placed);
+            sdk.scene.setSkeleton(id, nameOf(&name_buf, object, model), placed, bones);
             self.service.pose(id, &posed[0]);
+            // Back into the world, the game's own exactly where unchanged
+            for (posed, game) |*p, g| {
+                p.* = if (!moved and std.meta.eql(p.*, g.mul(from_world))) g else p.mul(placed);
+            }
 
             for (nodes, bones, game, posed, a.ours, a.fixes, a.game) |n, bone, own, want, *mine, *fix, *was| {
                 if (n.flags & other_adjust != 0) continue;
@@ -294,15 +304,25 @@ fn gamePlace(worked: Mat4, fix: Mat4, parent_worked: ?Mat4, parent_game: ?Mat4) 
     const undo = fix.inverse() orelse return null;
     const local = undo.mul(worked);
     const pw = parent_worked orelse return local;
-    const back = pw.inverse() orelse return null;
+    // A parent scaled to nothing, like a blur that's off, only places its children where it is
+    const back = pw.inverse() orelse return shifted(local, parent_game.?.getTranslation().sub(pw.getTranslation()));
     return local.mul(back).mul(parent_game.?);
+}
+
+/// `m` moved by `by`.
+fn shifted(m: Mat4, by: sdk.math.Vec3) Mat4 {
+    var out = m;
+    out.m[12] += by.x;
+    out.m[13] += by.y;
+    out.m[14] += by.z;
+    return out;
 }
 
 /// What turns the place the game works out for a node into `want`, row vectors. The game works it
 /// out from the posed parent, so from `own` moved by however the parent was.
 fn correction(own: Mat4, want: Mat4, parent_own: ?Mat4, parent_want: ?Mat4) ?Mat4 {
     const from = if (parent_own) |po| blk: {
-        const undo = po.inverse() orelse return null;
+        const undo = po.inverse() orelse break :blk shifted(own, parent_want.?.getTranslation().sub(po.getTranslation()));
         break :blk own.mul(undo).mul(parent_want.?);
     } else own;
     const back = from.inverse() orelse return null;
@@ -318,6 +338,18 @@ test "the correction takes what the game works out to the pose" {
     // The game works it out from its local place on the posed parent, then applies the correction
     const worked = own.mul(parent_own.inverse().?).mul(parent_want);
     try std.testing.expect(fix.mul(worked).approxEql(want, 1e-5));
+}
+
+test "under a parent scaled to nothing, a node only goes where its parent does" {
+    // Like a sword blur that's off: its parent has no size, so its child's just at the parent
+    const flat: Mat4 = .{ .m = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 1 } };
+    var moved = flat;
+    moved.m[12] += 5;
+    // Where the game put it, from its parent where the move left it, is back where the game has it
+    try std.testing.expect(gamePlace(moved, .identity, moved, flat).?.approxEql(flat, 1e-6));
+    // And it's asked for where its parent's moved to, once, not twice
+    const fix = correction(flat, moved, flat, moved);
+    try std.testing.expect(fix == null or fix.?.mul(moved).approxEql(moved, 1e-6));
 }
 
 test "taking the correction back off gives the game's own place" {

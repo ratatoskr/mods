@@ -198,11 +198,20 @@ pub const Posing = struct {
             };
         }
 
-        @memcpy(self.posed[0..n], self.own[0..n]);
+        // Relative to the model's root, and where the player's moved it
+        const to_world = if (model.root.world.inverse() != null) model.root.world else Mat4.identity;
+        const from_world = to_world.inverse().?;
+        for (self.posed[0..n], self.own[0..n]) |*p, o| p.* = o.mul(from_world);
+        var placed = to_world;
+        const moved = self.service.place(sdk.scene.character(id), &placed);
         var label: [32]u8 = undefined;
         const name = objectName(&label, model);
-        sdk.scene.setCharacter(id, name, .identity, self.bones[0..n]);
+        sdk.scene.setCharacter(id, name, placed, self.bones[0..n]);
         self.service.pose(sdk.scene.character(id), &self.posed[0]);
+        // Back into the world, the game's own exactly where unchanged
+        for (self.posed[0..n], self.own[0..n]) |*p, o| {
+            p.* = if (!moved and std.meta.eql(p.*, o.mul(from_world))) o else p.mul(placed);
+        }
 
         for (self.members.items) |slot| self.keepChanges(&self.known.items[slot]);
         // Row vectors: what's on a joint goes from `x * before` to `x * after`

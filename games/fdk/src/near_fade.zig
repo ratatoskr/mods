@@ -10,7 +10,7 @@ const log = sdk.log.scoped(.fdk);
 pub fn NearFade(comptime G: type, comptime Speed: type) type {
     if (!G.has(.Chara, .near_fade)) return struct {
         speed: *const Speed,
-        never: std.atomic.Value(bool) = .init(false),
+        never: std.atomic.Value(bool) = .init(true),
         pub fn start(_: *@This()) void {}
         pub fn canKeep(_: *const @This()) bool {
             return false;
@@ -21,8 +21,8 @@ pub fn NearFade(comptime G: type, comptime Speed: type) type {
         const Chara = G.Chara;
 
         speed: *const Speed,
-        /// Keeps characters from fading. Any thread.
-        never: std.atomic.Value(bool) = .init(false),
+        /// Keeps characters from fading, on to start with. Any thread.
+        never: std.atomic.Value(bool) = .init(true),
         update: ?sdk.hooks.MidHook = null,
         set: ?sdk.hooks.MidHook = null,
 

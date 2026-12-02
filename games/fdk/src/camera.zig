@@ -22,7 +22,7 @@ const Lens = struct {
 
 /// The game's camera in the scene. Y is up, and it's right-handed, looking down -Z.
 const entity = 0;
-const space: sdk.scene.Space = .{ .up = .pos_y, .look = .neg_z, .left_handed = false, .metre = 1 };
+const space: sdk.game.World = .{ .up = .pos_y, .look = .neg_z, .left_handed = false, .metre = 1 };
 
 /// `Speed` gives the camera its own pace, and Lens switches `NearFade`.
 pub fn Camera(comptime G: type, comptime Speed: type, comptime NearFade: type) type {
@@ -107,7 +107,7 @@ pub fn Camera(comptime G: type, comptime Speed: type, comptime NearFade: type) t
             const paced = if (isEvent(index)) dt else if (self.speed) |s| s.ownPace(dt) else dt;
             if (indexed) hook.original()(manager, paced, index) else hook.original()(manager, paced);
             const camera = cameraOf(manager) orelse return;
-            sdk.scene.setSpace(entity, space);
+            sdk.game.setWorld(space);
             if (self.tools) |t| steer(t, camera);
             self.applyLens(camera);
             if (has_look) if (self.look) |l| l.apply(camera);

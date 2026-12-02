@@ -7,6 +7,7 @@ const Camera = @import("camera.zig").Camera;
 const Speed = @import("speed.zig").Speed;
 const Posing = @import("posing.zig").Posing;
 const Clean = @import("clean.zig").Clean;
+const NearFade = @import("near_fade.zig").NearFade;
 
 pub const std_options: std.Options = .{ .logFn = sdk.logFn };
 pub const panic = sdk.panic;
@@ -24,6 +25,7 @@ fn Parts(comptime G: type) type {
         speed: Speed(G) = .{},
         posing: if (has_posing) Posing(G, Speed(G)) else void = if (has_posing) .{} else {},
         clean: if (has_clean) Clean(G) else void = if (has_clean) .{} else {},
+        near_fade: NearFade(G) = .{},
         camera_lease: ?sdk.Lease = null,
         view_lease: ?sdk.Lease = null,
         posing_lease: ?sdk.Lease = null,
@@ -45,9 +47,11 @@ fn Parts(comptime G: type) type {
             self.camera.start() catch |err| log.err("Can't hook the camera, so there's no free camera or view of the game: {t}", .{err});
             if (has_posing) self.posing.start() catch |err| log.err("No posing: {t}", .{err});
             if (has_clean) self.clean.start() catch |err| log.err("No clean shot: {t}", .{err});
+            self.near_fade.start();
         }
 
         pub fn stop(self: *Self) void {
+            self.near_fade.stop();
             if (has_clean) self.clean.stop();
             if (has_posing) self.posing.stop();
             self.camera.stop();

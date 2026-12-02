@@ -7,7 +7,7 @@ const math = sdk.math;
 
 /// Y is up, and it's right-handed, looking down -Z.
 const entity = 0;
-const space: sdk.scene.Space = .{ .up = .pos_y, .look = .neg_z, .left_handed = false, .metre = 1 };
+const space: sdk.game.World = .{ .up = .pos_y, .look = .neg_z, .left_handed = false, .metre = 1 };
 
 /// Applies in the game's update are the view; others are extra passes. Scripted and battle cameras go at the world's speed.
 pub fn Camera(comptime G: type, comptime Speed: type) type {
@@ -44,7 +44,7 @@ pub fn Camera(comptime G: type, comptime Speed: type) type {
         fn onApplySet(self: *Self, hook: ApplyHook, manager: *Manager, smoothed: bool, shake: bool) void {
             hook.original()(manager, smoothed, shake);
             if (!self.isView(smoothed)) return;
-            sdk.scene.setSpace(entity, space);
+            sdk.game.setWorld(space);
             // Steered, it's applied again without the game's sway and shake
             if (self.tools) |t| if (steer(t, manager, smoothed)) {
                 const roll = manager.shake_roll;
@@ -59,7 +59,7 @@ pub fn Camera(comptime G: type, comptime Speed: type) type {
         fn onApplyOne(self: *Self, hook: ApplyHook, manager: *Manager) void {
             hook.original()(manager);
             if (!self.isView(true)) return;
-            sdk.scene.setSpace(entity, space);
+            sdk.game.setWorld(space);
             // Applied again from where we put it, without the shake
             const steered = if (self.tools) |t| steer(t, manager, true) else false;
             if (steered) {

@@ -71,7 +71,7 @@ pub const Camera = struct {
             .fov = camera.fov,
         };
         const before = view;
-        sdk.scene.setSpace(index, space);
+        sdk.game.setWorld(space);
         tools.steer(index, &view);
         const moved = !std.meta.eql(view, before);
         self.last.?.view = view;
@@ -95,7 +95,7 @@ const Drawn = struct { camera: *RenderCamera, index: u32 };
 
 /// The renderer's camera the scene's drawn from
 /// The game's world: Y up, right-handed, looking down -Z.
-const space: sdk.scene.Space = .{ .up = .pos_y, .look = .neg_z, .left_handed = false, .metre = 1 };
+const space: sdk.game.World = .{ .up = .pos_y, .look = .neg_z, .left_handed = false, .metre = 1 };
 
 fn drawnCamera() ?Drawn {
     const cameras = (RenderCamera.cameras() catch null) orelse return null;

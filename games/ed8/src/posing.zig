@@ -99,10 +99,12 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             /// Where its skeleton was last sent, resent only once it's moved
             sent: ?Mat4 = null,
             matrices: std.ArrayList(Mat4) = .empty,
+            /// A rigid model's world matrices, as the game had them
+            world: std.ArrayList(Mat4) = .empty,
             followed: std.ArrayList(Mat4) = .empty,
 
             fn destroy(v: *Seen) void {
-                inline for (.{ "bones", "unnamed", "nodes", "meshes", "foreign", "links", "game", "wrote", "posed", "matrices", "followed" }) |f| @field(v, f).deinit(gpa);
+                inline for (.{ "bones", "unnamed", "nodes", "meshes", "foreign", "links", "game", "wrote", "posed", "matrices", "world", "followed" }) |f| @field(v, f).deinit(gpa);
                 gpa.destroy(v);
             }
 
@@ -354,15 +356,24 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             if (n == 0) return;
             const now = self.frame();
             v.frame = now;
-            if (v.posed_frame != now) place(v, .identity);
             v.game.clearRetainingCapacity();
             try v.matrices.resize(gpa, n);
             const m = v.matrices.items;
             for (v.bones.items, v.nodes.items, m) |b, node, *out| {
                 out.* = if (b.parent >= 0) node.local.mul(m[@intCast(b.parent)]) else node.local;
             }
+            // Relative to its root, which the game moves it by. Its world's kept for what's unchanged
+            const to_world = if (m[0].inverse() != null) m[0] else Mat4.identity;
+            const from_world = to_world.inverse().?;
+            if (v.posed_frame != now) place(v, to_world);
+            try v.world.resize(gpa, n);
+            @memcpy(v.world.items, m);
+            for (m) |*each| each.* = each.mul(from_world);
             // Not edited, so nothing written, and nothing to give back
             if (!try v.ask(self.service, now, m)) return;
+            for (m, v.world.items) |*each, was| {
+                each.* = if (std.meta.eql(each.*, was.mul(from_world))) was else each.mul(to_world);
+            }
             try v.game.resize(gpa, n);
             for (v.nodes.items, v.game.items) |node, *g| g.* = node.local;
             try v.wrote.resize(gpa, n);
@@ -384,7 +395,10 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             const now = self.frame();
             v.frame = now;
             const mesh = worldOf(v, model, skin);
-            if (v.posed_frame != now) place(v, mesh);
+            // Where the player's moved it, which its bones are relative to
+            var moved_to = mesh;
+            const moved = v.id.kind == .character and self.service.place(v.id, &moved_to);
+            if (v.posed_frame != now) place(v, moved_to);
             v.game.clearRetainingCapacity();
             try v.matrices.resize(gpa, n);
             const m = v.matrices.items;
@@ -393,6 +407,11 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             }
             // Not edited, so nothing written, and nothing to give back
             if (!try v.ask(self.service, now, m)) return;
+            // Moved, every joint gets the same change, so the other skins and what's attached follow
+            if (moved) if (mesh.inverse()) |undo| {
+                const change = moved_to.mul(undo);
+                for (m) |*each| each.* = each.mul(change);
+            };
             for (skinsOf(model)) |s| if (s) |each| try v.game.appendSlice(gpa, localsOf(each));
 
             // Back to locals, under each parent's posed one, for skinning

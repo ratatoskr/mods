@@ -313,9 +313,17 @@ pub const Posing = struct {
         self.findHolder(component, sk);
         sk.posed_at = self.ticks;
         const id = self.idOf(component);
-        sdk.scene.setSkeleton(id, sk.name, to_world, sk.bones);
+        // Where the player's moved it; what's held follows its bones
+        var placed = to_world;
+        const moved = sk.holder == 0 and self.service.place(id, &placed);
+        sdk.scene.setSkeleton(id, sk.name, placed, sk.bones);
         if (sk.holder != 0) sdk.scene.setAttached(id, self.idOf(sk.holder), sk.bone_buf[0..sk.bone_len]);
         self.service.pose(id, &matrices[0]);
+        // Back into the component's own space, from where it's moved to
+        if (moved) if (to_world.inverse()) |back| {
+            const change = placed.mul(back);
+            for (matrices) |*m| m.* = m.mul(change);
+        };
         sk.edited = false;
         // Unreal passes arrays around, so a bone can have what posing wrote a few frames back
         sk.ring = (sk.ring + 1) % wrote_kept;

@@ -4,8 +4,9 @@
 //! share a skeleton, like a body, its hair and clothes, are one character, named after what the
 //! skeleton's under. A mesh whose object is under another's bone, like a sword in a hand, is held:
 //! an object of its own attached to that bone, plain MeshRenderers too, as one bone. The nearest to
-//! the camera get posing's slots. A frame's mostly a world matrix per bone. Edits go back as each transform's local position, rotation and scale. Ones the game
-//! doesn't set every frame get the game's own back the next frame, so edits don't pile up.
+//! the camera get posing's slots. A frame's a matrix per bone, relative to what's over the skeleton.
+//! Edits go back as each transform's locals and come off once the frame's drawn, so the game never
+//! sees them.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -123,35 +124,11 @@ pub const Local = struct {
     }
 };
 
-/// A transform we've posed: what the game had, and what we put there.
-const Track = struct {
-    game: Local,
-    wrote: Local,
-    frame: u32,
+/// A transform posed this frame, and the game's own, put back once the frame's drawn.
+const Written = struct { node: *Object, native: usize, game: Local };
 
-    /// The game's own back where it hasn't set its own since, each of position, rotation and scale
-    /// on its own, since a game often animates only some of them, like eyes that only turn.
-    fn restored(t: Track, now: Local) Local {
-        return .{
-            .position = if (std.meta.eql(now.position, t.wrote.position)) t.game.position else now.position,
-            .rotation = if (std.meta.eql(now.rotation, t.wrote.rotation)) t.game.rotation else now.rotation,
-            .scale = if (std.meta.eql(now.scale, t.wrote.scale)) t.game.scale else now.scale,
-        };
-    }
-};
-
-/// The same for a blend shape, in Unity's weights.
-const ShapeTrack = struct {
-    game: f32,
-    wrote: f32,
-    frame: u32,
-};
-
-/// A blend shape, by its renderer and its place on that renderer's mesh.
-const ShapeKey = struct {
-    renderer: usize,
-    index: i32,
-};
+/// Likewise a blend shape, in Unity's weights.
+const WrittenShape = struct { renderer: *Object, native: usize, index: i32, game: f32 };
 
 /// One of a character's SkinnedMeshRenderers, held like its bones, and where its shapes are in the
 /// character's list.
@@ -283,7 +260,10 @@ fn grow(comptime T: type, list: *[]T, n: usize) bool {
 const Scratch = struct {
     bones: []sdk.scene.Bone = &.{},
     matrices: []Mat4 = &.{},
+    /// In the world, as the game had them
     input: []Mat4 = &.{},
+    /// As handed over, relative to the character
+    handed: []Mat4 = &.{},
     /// Where each bone goes as dead ones come out
     to: []i32 = &.{},
     shapes: []sdk.scene.Shape = &.{},
@@ -291,7 +271,7 @@ const Scratch = struct {
     weights_in: []f32 = &.{},
 
     fn fitBones(sc: *Scratch, n: usize) bool {
-        return grow(sdk.scene.Bone, &sc.bones, n) and grow(Mat4, &sc.matrices, n) and grow(Mat4, &sc.input, n);
+        return grow(sdk.scene.Bone, &sc.bones, n) and grow(Mat4, &sc.matrices, n) and grow(Mat4, &sc.input, n) and grow(Mat4, &sc.handed, n);
     }
 
     fn fitShapes(sc: *Scratch, n: usize) bool {
@@ -302,6 +282,7 @@ const Scratch = struct {
         gpa.free(sc.bones);
         gpa.free(sc.matrices);
         gpa.free(sc.input);
+        gpa.free(sc.handed);
         gpa.free(sc.to);
         gpa.free(sc.shapes);
         gpa.free(sc.weights);
@@ -330,9 +311,9 @@ pub const Posing = struct {
     /// The scene's answers they were picked from
     picked: u32 = 0,
     picked_plain: u32 = 0,
-    tracked: std.AutoHashMapUnmanaged(usize, Track) = .empty,
-    shapes_tracked: std.AutoHashMapUnmanaged(ShapeKey, ShapeTrack) = .empty,
-    frame: u32 = 0,
+    /// Posed this frame, put back once it's drawn
+    written: std.ArrayList(Written) = .empty,
+    written_shapes: std.ArrayList(WrittenShape) = .empty,
 
     /// Null without posing. Blocks while the game's runtime looks, so not on the render thread.
     pub fn find(engine: *const Engine, scene: *Scene, managed: W.Managed, missing: *[]const u8) !?Posing {
@@ -366,8 +347,9 @@ pub const Posing = struct {
             if (a.used) self.drop(a);
             a.free();
         }
-        self.tracked.deinit(gpa);
-        self.shapes_tracked.deinit(gpa);
+        self.restore();
+        self.written.deinit(gpa);
+        self.written_shapes.deinit(gpa);
         self.scratch.deinit();
         gpa.destroy(self.scratch);
         for (self.limit_settings) |s| if (s) |setting| setting.remove();
@@ -376,9 +358,8 @@ pub const Posing = struct {
 
     /// Main thread, once everything's animated and before it's drawn.
     pub fn run(self: *Posing) void {
-        self.frame +%= 1;
         const active = self.service.active();
-        if (!active and self.tracked.count() == 0 and self.shapes_tracked.count() == 0) return;
+        if (!active) return;
         var found: std.ArrayList(scene_.Found) = .empty;
         defer found.deinit(gpa);
         const answer = self.scene.objectsOfType(gpa, "UnityEngine.SkinnedMeshRenderer", &found) catch 0;
@@ -395,12 +376,17 @@ pub const Posing = struct {
         // Holders first, so what they hold is read where it's posed
         for (self.actors) |*a| if (a.used and a.parent == 0) self.pose(a, active);
         for (self.actors) |*a| if (a.used and a.parent != 0) self.pose(a, active);
+    }
 
-        // Whatever wasn't posed this frame has its own back already, or is gone
-        var it = self.tracked.iterator();
-        while (it.next()) |kv| if (kv.value_ptr.frame != self.frame) self.tracked.removeByPtr(kv.key_ptr);
-        var shapes_it = self.shapes_tracked.iterator();
-        while (shapes_it.next()) |kv| if (kv.value_ptr.frame != self.frame) self.shapes_tracked.removeByPtr(kv.key_ptr);
+    /// Main thread, once the frame's drawn: every pose and shape back as the game had them.
+    pub fn restore(self: *Posing) void {
+        const c = &self.calls;
+        for (self.written.items) |w| if (self.alive(w.node, w.native)) w.game.write(c, w.node);
+        self.written.clearRetainingCapacity();
+        if (self.shape_calls) |*sc| for (self.written_shapes.items) |w| {
+            if (self.alive(w.renderer, w.native)) sc.set_weight(w.renderer, w.index, w.game);
+        };
+        self.written_shapes.clearRetainingCapacity();
     }
 
     /// The characters nearest the camera and what they hold. Ones in a slot keep it.
@@ -449,13 +435,20 @@ pub const Posing = struct {
         self.fitActors();
         const chosen = groups[0..@min(groups.len, self.actors.len)];
 
-        // Let go of the ones that aren't near any more
+        // Let go of the ones that aren't near any more, but keep one the game's only hidden, like faded out
+        const farthest = if (chosen.len == self.actors.len and chosen.len > 0) chosen[chosen.len - 1].distance else std.math.floatMax(f32);
         for (self.actors) |*actor| {
             if (!actor.used) continue;
             const still = for (chosen) |g| {
                 if (g.root.root_native == actor.native) break true;
             } else false;
-            if (!still) self.drop(actor);
+            if (still) continue;
+            if (self.alive(actor.root(), actor.native)) {
+                var at: Vec3 = .{};
+                e.get_position(actor.root(), &at);
+                if (at.distance(eye) <= farthest) continue;
+            }
+            self.drop(actor);
         }
         for (chosen) |g| {
             const slot = for (self.actors) |*actor| {
@@ -691,14 +684,6 @@ pub const Posing = struct {
         if (a.renderer_count == 0) return;
         self.readShapes(a);
 
-        // The game's own weights back where it didn't set one since we posed it
-        if (self.shapes_tracked.count() > 0) for (a.renderers[0..a.renderer_count]) |r| {
-            for (0..r.count) |j| {
-                const key: ShapeKey = .{ .renderer = r.native, .index = @intCast(j) };
-                const kv = self.shapes_tracked.fetchRemove(key) orelse continue;
-                if (sc.get_weight(r.object, key.index) == kv.value.wrote) sc.set_weight(r.object, key.index, kv.value.game);
-            }
-        };
         if (!active or a.shape_count == 0 or !s.fitShapes(a.shape_count)) return;
 
         for (a.renderers[0..a.renderer_count]) |r| for (0..r.count) |j| {
@@ -717,7 +702,7 @@ pub const Posing = struct {
             const index: i32 = @intCast(j);
             const game = s.weights_in[i] * unity_weight;
             sc.set_weight(r.object, index, s.weights[i] * unity_weight);
-            self.shapes_tracked.put(gpa, .{ .renderer = r.native, .index = index }, .{ .game = game, .wrote = sc.get_weight(r.object, index), .frame = self.frame }) catch {};
+            self.written_shapes.append(gpa, .{ .renderer = r.object, .native = r.native, .index = index, .game = game }) catch {};
         };
     }
 
@@ -836,32 +821,38 @@ pub const Posing = struct {
             return self.drop(a);
         }
 
-        // The game's own pose back where it didn't set one since we posed it
-        if (self.tracked.count() > 0) for (a.nodes[0..count], a.natives[0..count]) |t, native| {
-            const kv = self.tracked.fetchRemove(native) orelse continue;
-            const now: Local = .read(c, t);
-            const back = kv.value.restored(now);
-            if (!std.meta.eql(back, now)) back.write(c, t);
-        };
         if (!active or !s.fitBones(count)) return;
 
+        var to_world = self.frameOf(a);
+        const from_world = to_world.inverse() orelse blk: {
+            to_world = .identity;
+            break :blk Mat4.identity;
+        };
         {
             const z = zone_read.begin();
             defer z.end();
             for (a.nodes[0..count], a.parents[0..count], a.names[0..count], 0..) |t, parent, *name, i| {
-                c.local_to_world(t, &s.matrices[i]);
-                s.input[i] = s.matrices[i];
+                c.local_to_world(t, &s.input[i]);
+                s.matrices[i] = s.input[i].mul(from_world);
+                s.handed[i] = s.matrices[i];
                 s.bones[i] = .{ .name = name.get(), .parent = parent };
             }
         }
         const hand = zone_hand.begin();
         const id = idOf(a);
-        sdk.scene.setSkeleton(id, a.name.get(), .identity, s.bones[0..count]);
+        // Where the player's moved it; what it holds follows
+        var placed = to_world;
+        const moved = a.parent == 0 and self.service.place(id, &placed);
+        sdk.scene.setSkeleton(id, a.name.get(), placed, s.bones[0..count]);
         if (a.parent != 0) if (self.holder(a)) |h| sdk.scene.setAttached(id, idOf(h[0]), h[1]);
         self.service.pose(id, &s.matrices[0]);
         hand.end();
         const write = zone_write.begin();
         defer write.end();
+        // Back into the world, the game's own exactly where unchanged
+        for (s.matrices[0..count], s.handed[0..count], s.input[0..count]) |*m, handed, input| {
+            m.* = if (!moved and std.meta.eql(m.*, handed)) input else m.mul(placed);
+        }
 
         // The root's parent is outside the skeleton, so it's worked out from how the root was
         var root_parent: ?Mat4 = null;
@@ -877,9 +868,15 @@ pub const Posing = struct {
             // Under a posed bone but not posed itself
             if (want.near(game)) continue;
             want.write(c, t);
-            // Unity tidies what it's given, so it's what it kept that tells if the game changed it
-            self.tracked.put(gpa, native, .{ .game = game, .wrote = .read(c, t), .frame = self.frame }) catch {};
+            self.written.append(gpa, .{ .node = t, .native = native, .game = game }) catch {};
         }
+    }
+
+    /// What its bones are relative to: what's over its skeleton, or its root at the top.
+    fn frameOf(self: *Posing, a: *const Actor) Mat4 {
+        var m: Mat4 = .identity;
+        self.calls.local_to_world(self.calls.parent(a.root()) orelse a.root(), &m);
+        return m;
     }
 
     /// Out of its slot, letting go of what it held.
@@ -1000,20 +997,6 @@ fn unite(group_of: []usize, i: usize, j: usize) void {
 }
 
 const testing = std.testing;
-
-test "the game's own goes back on what it didn't set again, position, rotation and scale apart" {
-    const game: Local = .{ .position = .{ .y = 1 }, .rotation = .identity, .scale = .{ .x = 1, .y = 1, .z = 1 } };
-    const wrote: Local = .{ .position = .{ .y = 2 }, .rotation = Quat.fromAxisAngle(.{ .y = 1 }, 0.5), .scale = .{ .x = 1, .y = 1, .z = 1 } };
-    const track: Track = .{ .game = game, .wrote = wrote, .frame = 0 };
-    // Nothing set again, so it's all the game's
-    try testing.expectEqual(game, track.restored(wrote));
-    // An eye the game only turns keeps its new turn, and gets its own place back, not posing's
-    var turned = wrote;
-    turned.rotation = Quat.fromAxisAngle(.{ .x = 1 }, 0.2);
-    const back = track.restored(turned);
-    try testing.expectEqual(game.position, back.position);
-    try testing.expectEqual(turned.rotation, back.rotation);
-}
 
 test "a posed matrix goes back to the same local transform" {
     const l: Local = .{

@@ -135,6 +135,8 @@ pub const Render = struct {
         if (self.pose_step == null) if (self.posing) |p| p.run();
         if (self.steering()) |camera| self.rendering(camera);
         h.original()();
+        // Drawn, so the pose comes off
+        if (self.posing) |p| p.restore();
     }
 
     fn preCull(self: *Render, hook: sdk.hooks.FnHook(PreCull), camera: ?*Object, method: ?*anyopaque) void {

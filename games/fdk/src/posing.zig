@@ -315,9 +315,23 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             const name = from_table orelse if (model_name.len > 0) model_name else "?";
             const id = if (on != null) sdk.scene.object(@intFromPtr(model)) else sdk.scene.character(@intFromPtr(model));
             if (live) {
-                sdk.scene.setSkeleton(id, name, .identity, bones);
+                // Relative to the model's node, which the game moves it by. Its world's kept for what's unchanged
+                const world = a.dupe(Mat4, matrices) catch null;
+                defer if (world) |w| a.free(w);
+                const to_world = if (world != null and matrices[0].inverse() != null) matrices[0] else Mat4.identity;
+                const from_world = to_world.inverse().?;
+                // Characters can be moved; what's attached follows them
+                var placed = to_world;
+                const moved = world != null and on == null and self.service.place(id, &placed);
+                sdk.scene.setSkeleton(id, name, placed, bones);
                 if (on) |att| sdk.scene.setAttached(id, att.parent, att.bone());
+                if (world != null) for (matrices) |*m| {
+                    m.* = m.mul(from_world);
+                };
                 self.service.pose(id, &matrices[0]);
+                if (world) |w| for (matrices, w) |*m, was| {
+                    m.* = if (!moved and std.meta.eql(m.*, was.mul(from_world))) was else m.mul(placed);
+                };
             }
             for (nodes, matrices) |n, m| if (worldOf(n)) |w| {
                 w.* = m;
