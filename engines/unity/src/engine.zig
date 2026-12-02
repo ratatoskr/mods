@@ -96,6 +96,12 @@ const Bindings = struct {
 };
 
 var bindings: ?Bindings = null;
+
+/// Unity 6's: engine calls take objects' native pointers, and `_Injected` ones take strings as spans.
+pub fn nativeObjects(managed: W.Managed) bool {
+    const b = bindingsOf(managed) catch return false;
+    return b.native_objects;
+}
 var bindings_lock: sdk.atomic.SpinLock = .{};
 
 fn bindingsOf(managed: W.Managed) !Bindings {

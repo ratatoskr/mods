@@ -17,6 +17,7 @@ const Speed = @import("speed.zig").Speed;
 const scene_ = @import("scene.zig");
 const Scene = scene_.Scene;
 const Explorer = @import("explorer.zig").Explorer;
+const Loads = @import("resources.zig").Loads;
 
 pub const std_options: std.Options = .{ .logFn = sdk.logFn };
 pub const panic = sdk.panic;
@@ -42,6 +43,8 @@ pub const Plugin = struct {
     camera_lease: ?sdk.Lease = null,
     posing_lease: ?sdk.Lease = null,
     view_lease: ?sdk.Lease = null,
+    /// What the game loads, for Wraith's Resources
+    loads: Loads = .{},
     /// The game's GameObjects in the Workbench's World
     explorer: Explorer = .{},
 
@@ -74,6 +77,7 @@ pub const Plugin = struct {
     }
 
     pub fn stop(self: *Plugin) void {
+        self.loads.stop();
         // Waits for its tick and panel, which use the scene
         self.explorer.stop();
         self.photo.stop();
@@ -104,6 +108,7 @@ pub const Plugin = struct {
         try sdk.tasks.wait(managed.running());
         // Waiting lands back on the render thread, and the rest blocks
         try sdk.threads.toWorker(io);
+        self.loads.start(self.ctx.wraith, managed);
         var missing: []const u8 = "";
         self.engine = Engine.find(managed, &missing) catch |err| {
             log.err("This Unity's missing {s}, so there's nothing to do", .{missing});
@@ -193,4 +198,5 @@ test {
     _ = @import("photo.zig");
     _ = @import("speed.zig");
     _ = @import("scene.zig");
+    _ = @import("resources.zig");
 }
