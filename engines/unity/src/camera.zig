@@ -560,7 +560,7 @@ fn write(e: *const Engine, camera: *Object, transform: *Object, pose: Pose) void
 }
 
 /// Main thread, once the free camera has had its say, so plugins drawing over the world, like posing
-/// and the Scene panel's gizmo, see it the way it's drawn.
+/// and World's gizmo, see it the way it's drawn.
 pub fn publishView(e: *const Engine, entity: u64, camera: *Object) void {
     var view: Mat4 = .identity;
     var projection: Mat4 = .identity;

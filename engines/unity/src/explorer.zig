@@ -1,4 +1,4 @@
-//! The Workbench's Scene panel: the game's GameObjects as a tree, and the picked one's Transform and
+//! Unity in the Workbench's World: the game's GameObjects as a tree, and the picked one's Transform and
 //! components with their C# fields, which can be changed. Everything Unity's asked happens in a tick
 //! on Unity's main thread, and only while the panel's open. The panel draws on the Workbench's own
 //! thread from what the tick last published, and its changes go back through a queue the tick works
@@ -221,7 +221,7 @@ pub const Explorer = struct {
     transform_type: usize = 0,
     component_type: usize = 0,
     tick_sub: ?sdk.threads.Subscription = null,
-    /// The Workbench's Unity tab, holding Scene, and others' that name `unity` as their parent
+    /// For others' panels that name `unity` as their parent
     holder: sdk.workbench.Holder = .{ .options = .{ .title = "Unity", .kind = "unity" } },
     tab: ?sdk.workbench.Tab = null,
     panel: ?sdk.workbench.Panel = null,
@@ -280,7 +280,7 @@ pub const Explorer = struct {
         self.* = .{ .engine = engine, .scene = scene, .managed = managed, .tools = tools, .ticks = ticks };
         var missing: []const u8 = "";
         self.calls = engine_.findCalls(Calls, Calls.names, managed, &missing) catch |err| {
-            log.warn("No Scene panel, since this Unity's missing {s}", .{missing});
+            log.warn("Nothing in the Workbench's World, since this Unity's missing {s}", .{missing});
             return err;
         };
         self.transform_type = try managed.typeObject("UnityEngine.Transform");
@@ -300,7 +300,7 @@ pub const Explorer = struct {
 
     fn addTabs(self: *Explorer) !void {
         self.tab = try sdk.workbench.addHolder(&self.holder);
-        self.panel = try sdk.workbench.addPanel(self, draw, .{ .title = "Scene", .kind = "scene", .parent = "unity" });
+        self.panel = try sdk.workbench.addPanel(self, draw, .{ .title = "Unity", .kind = "scene", .parent = "wraith/world" });
     }
 
     /// Waits for a tick or draw in flight, so it's fine to free what they use after.

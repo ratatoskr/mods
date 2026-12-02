@@ -1,4 +1,4 @@
-//! The Workbench's Unreal tab, with Scene and Classes in it. Scene has the current world's levels and
+//! Unreal in the Workbench's World and Classes. World has the current world's levels and
 //! their actors as a tree, attached actors under what they're attached to, and the picked actor's
 //! components and properties, read through the engine's reflection and changed in place. Classes
 //! lists every class, struct and enum with their properties and functions.
@@ -252,7 +252,7 @@ pub const Explorer = struct {
     loop: *Loop = undefined,
     tools: ?W.FreeCamera = null,
     found: Found = undefined,
-    /// The Workbench's Unreal tab, holding Scene and Classes, and others' that name `unreal` as their parent
+    /// For others' panels that name `unreal` as their parent
     holder: sdk.workbench.Holder = .{ .options = .{ .title = "Unreal", .kind = "unreal" } },
     tab: ?sdk.workbench.Tab = null,
     scene_panel: ?sdk.workbench.Panel = null,
@@ -263,7 +263,7 @@ pub const Explorer = struct {
     classes: sdk.workbench.Latest(ClassList) = .{},
     class_details: sdk.workbench.Latest(ClassDetails) = .{},
     actions: sdk.workbench.Queue(Action) = .{},
-    /// An instance the tick found, for the Scene panel to pick
+    /// An instance the tick found, for World to pick
     found_instance: sdk.atomic.Value(usize) = .init(0),
     /// Handles on the picked actor. Wraith draws them, and every call's fine from any thread
     gizmo: ?sdk.overlay.Gizmo = null,
@@ -317,8 +317,8 @@ pub const Explorer = struct {
         self.found = try find(ue);
         errdefer self.removeTabs();
         self.tab = try sdk.workbench.addHolder(&self.holder);
-        self.scene_panel = try sdk.workbench.addPanel(self, drawScene, .{ .title = "Scene", .kind = "scene", .parent = "unreal" });
-        self.classes_panel = try sdk.workbench.addPanel(self, drawClasses, .{ .title = "Classes", .kind = "classes", .parent = "unreal" });
+        self.scene_panel = try sdk.workbench.addPanel(self, drawScene, .{ .title = "Unreal", .kind = "scene", .parent = "wraith/world" });
+        self.classes_panel = try sdk.workbench.addPanel(self, drawClasses, .{ .title = "Unreal", .kind = "classes", .parent = "wraith/classes" });
         // No gizmo without the overlay, but the panels are still fine
         self.gizmo = sdk.overlay.addGizmo() catch null;
         if (self.gizmo) |g| g.setTool(.move);
@@ -356,7 +356,7 @@ pub const Explorer = struct {
         var core: [core_names.len]usize = undefined;
         ue.findIn("/Script/CoreUObject", &core_names, &core);
         for (engine_names, engine) |n, f| if (f == 0) {
-            log.warn("No Scene panel, since this Unreal's missing {s}", .{n});
+            log.warn("Nothing in the Workbench's World, since this Unreal's missing {s}", .{n});
             return error.MissingClass;
         };
         const actor, const component, const scene, const level, const world = engine;
@@ -1729,7 +1729,7 @@ pub const Explorer = struct {
         var menu = ui.commands("classes", .{});
         defer menu.end();
         const any = self.picked_class != 0;
-        if (menu.item(.{ .label = "Look at one", .enabled = any, .default = true, .tooltip = "Finds a live one of it, or of what comes from it, in Scene" })) {
+        if (menu.item(.{ .label = "Look at one", .enabled = any, .default = true, .tooltip = "Finds a live one of it, or of what comes from it, in World" })) {
             self.actions.push(.{ .find_instance = self.picked_class });
             if (self.scene_panel) |p| p.focus();
         }
