@@ -150,7 +150,7 @@ pub const lookup = struct {
 /// The class engine calls take, for `class_name`.
 pub fn typeArg(managed: W.Managed, class_name: []const u8) !TypeArg {
     const b = try bindingsOf(managed, null);
-    return @enumFromInt(if (b.gen == .entity) try lookup.typeHandle(managed, class_name) else try lookup.typeObject(managed, class_name));
+    return @fromBackingInt(@intCast(if (b.gen == .entity) try lookup.typeHandle(managed, class_name) else try lookup.typeObject(managed, class_name)));
 }
 
 /// Unity 6 and up's arrays and strings, which Unity allocates and the caller frees by `owner`.
@@ -247,7 +247,7 @@ pub const List = extern struct {
                 const ids: [*]const u64 = @ptrCast(@alignCast(itemsOf(@ptrFromInt(l.at), l.owner) orelse return));
                 const n = @min(@as(usize, @intCast(@max(l.len, 0))), max);
                 try out.ensureUnusedCapacity(a, n);
-                for (ids[0..n]) |id| if (id != 0) out.appendAssumeCapacity(@enumFromInt(id));
+                for (ids[0..n]) |id| if (id != 0) out.appendAssumeCapacity(@fromBackingInt(@intCast(id)));
             },
             .game_array => {
                 const b = bindings orelse return;
@@ -267,7 +267,7 @@ pub const List = extern struct {
         try out.ensureUnusedCapacity(a, n);
         for (items[0..n]) |item| {
             if (item == 0) continue;
-            const h: Handle = if (id) |o| @enumFromInt(@as(*const u64, @ptrFromInt(item + o)).*) else @enumFromInt(item);
+            const h: Handle = if (id) |o| @fromBackingInt(@intCast(@as(*const u64, @ptrFromInt(item + o)).*)) else @fromBackingInt(@intCast(item));
             if (h != .none) out.appendAssumeCapacity(h);
         }
     }
@@ -370,8 +370,8 @@ pub const Pinned = struct {
 pub fn pin(h: Handle) Pinned {
     if (h == .none) return .{};
     const b = bindings orelse return .{};
-    if (b.gen != .entity) return .{ .at = @intCast(@intFromEnum(h)) };
-    const id: u64 = @intFromEnum(h);
+    if (b.gen != .entity) return .{ .at = @intCast(@backingInt(h)) };
+    const id: u64 = @backingInt(h);
     const got = b.find_object.?(&id);
     // IL2CPP's is the object, which doesn't move
     if (got == 0 or !b.coreclr) return .{ .at = got };
@@ -410,8 +410,8 @@ pub fn holdObject(managed: W.Managed, h: Handle) !u32 {
 pub fn objectOf(h: Handle) usize {
     if (h == .none) return 0;
     const b = bindings orelse return 0;
-    if (b.gen != .entity) return @intCast(@intFromEnum(h));
-    const id: u64 = @intFromEnum(h);
+    if (b.gen != .entity) return @intCast(@backingInt(h));
+    const id: u64 = @backingInt(h);
     const got = b.find_object.?(&id);
     // IL2CPP's is the object
     if (got == 0 or !b.coreclr) return got;
@@ -423,17 +423,17 @@ pub fn objectOf(h: Handle) usize {
 pub fn handleOf(object: usize) Handle {
     if (object == 0) return .none;
     const b = bindings orelse return .none;
-    if (b.gen != .entity) return @enumFromInt(object);
-    return @enumFromInt(@as(*const u64, @ptrFromInt(object + b.offset)).*);
+    if (b.gen != .entity) return @fromBackingInt(@intCast(object));
+    return @fromBackingInt(@intCast(@as(*const u64, @ptrFromInt(object + b.offset)).*));
 }
 
 /// Not destroyed. Before Unity 7 a plain read, so only for held objects.
 pub fn alive(h: Handle) bool {
     if (h == .none) return false;
     const b = bindings orelse return false;
-    if (b.gen != .entity) return nativeOf(@intCast(@intFromEnum(h))) != 0;
+    if (b.gen != .entity) return nativeOf(@intCast(@backingInt(h))) != 0;
     if (b.exists) |exists| {
-        const id: u64 = @intFromEnum(h);
+        const id: u64 = @backingInt(h);
         return exists(&id);
     }
     return objectOf(h) != 0;
@@ -444,14 +444,14 @@ pub fn aliveChecked(h: Handle) bool {
     if (h == .none) return false;
     const b = bindings orelse return false;
     if (b.gen == .entity) return alive(h);
-    return (local.load(usize, @as(usize, @intCast(@intFromEnum(h))) + b.offset) catch return false) != 0;
+    return (local.load(usize, @as(usize, @intCast(@backingInt(h))) + b.offset) catch return false) != 0;
 }
 
 /// What tells it's still the same object later: its native object before Unity 7, else the handle.
 pub fn stampOf(h: Handle) usize {
     const b = bindings orelse return 0;
     if (h == .none) return 0;
-    return if (b.gen == .entity) 1 else nativeOf(@intCast(@intFromEnum(h)));
+    return if (b.gen == .entity) 1 else nativeOf(@intCast(@backingInt(h)));
 }
 
 /// Still `stamp`'s object, and alive. Checks the memory first, since it may be long gone.
@@ -459,14 +459,14 @@ pub fn same(h: Handle, stamp: usize) bool {
     if (h == .none or stamp == 0) return false;
     const b = bindings orelse return false;
     if (b.gen == .entity) return alive(h);
-    return (local.load(usize, @as(usize, @intCast(@intFromEnum(h))) + b.offset) catch return false) == stamp;
+    return (local.load(usize, @as(usize, @intCast(@backingInt(h))) + b.offset) catch return false) == stamp;
 }
 
 /// Keeps it from the collector till `release`, before Unity 7. 0 when there's no need.
 pub fn hold(managed: W.Managed, h: Handle) u32 {
     const b = bindings orelse return 0;
     if (h == .none or b.gen == .entity) return 0;
-    return managed.hold(@intCast(@intFromEnum(h))) catch 0;
+    return managed.hold(@intCast(@backingInt(h))) catch 0;
 }
 
 pub fn release(managed: W.Managed, held: u32) void {
@@ -739,8 +739,8 @@ fn Adapter(comptime F: type, comptime T: type, comptime field: []const u8, compt
             return switch (out) {
                 .plain => got,
                 .handle => switch (s.kind) {
-                    .entity => @enumFromInt(id),
-                    .object => @enumFromInt(got),
+                    .entity => @fromBackingInt(@intCast(id)),
+                    .object => @fromBackingInt(@intCast(got)),
                     .native => .none,
                 },
                 .text => switch (s.kind) {
@@ -770,12 +770,12 @@ fn argOf(comptime P: type, comptime kind: @FieldType(Shape, "kind")) type {
 }
 
 fn lower(comptime P: type, comptime kind: @FieldType(Shape, "kind"), v: P) argOf(P, kind) {
-    if (P == TypeArg) return @intFromEnum(v);
+    if (P == TypeArg) return @backingInt(v);
     if (P != Handle) return v;
     return switch (kind) {
-        .entity => @intFromEnum(v),
-        .object => @intCast(@intFromEnum(v)),
-        .native => if (v == .none) 0 else nativeOf(@intCast(@intFromEnum(v))),
+        .entity => @backingInt(v),
+        .object => @intCast(@backingInt(v)),
+        .native => if (v == .none) 0 else nativeOf(@intCast(@backingInt(v))),
     };
 }
 
@@ -858,10 +858,10 @@ test "each call gets its own adapter, handing on the object's native pointer" {
 
     var object: FakeObject = .{ .native = 0x1234 };
     var v: Vec3 = .{};
-    Position.call(@enumFromInt(@intFromPtr(&object)), &v);
+    Position.call(@fromBackingInt(@intCast(@intFromPtr(&object))), &v);
     try testing.expectEqual(1, v.x);
     try testing.expectEqual(0x1234, Seen.last_native);
-    Local.call(@enumFromInt(@intFromPtr(&object)), &v);
+    Local.call(@fromBackingInt(@intCast(@intFromPtr(&object))), &v);
     try testing.expectEqual(2, v.x);
 }
 
@@ -870,7 +870,7 @@ test "IL2CPP methods get a null MethodInfo" {
     const A = Adapter(F, Engine, "child_count", .{ .kind = .object, .info = true });
     A.target = @intFromPtr(&Seen.childCount);
     var object: FakeObject = .{ .native = 1 };
-    try testing.expectEqual(3, A.call(@enumFromInt(@intFromPtr(&object))));
+    try testing.expectEqual(3, A.call(@fromBackingInt(@intCast(@intFromPtr(&object)))));
     try testing.expectEqual(null, Seen.last_info);
 }
 
@@ -878,17 +878,17 @@ test "Unity 7's calls take EntityIds, with the pending flag where it goes and ob
     const Child = Adapter(*const fn (Handle, i32) callconv(.c) Handle, Engine, "child", .{ .kind = .entity, .pending = 2 });
     Child.target = @intFromPtr(&Seen.child);
     Seen.throw = 0;
-    try testing.expectEqual(@as(Handle, @enumFromInt(0x105)), Child.call(@enumFromInt(0x100), 5));
+    try testing.expectEqual(@as(Handle, @fromBackingInt(@intCast(0x105))), Child.call(@fromBackingInt(@intCast(0x100)), 5));
     try testing.expectEqual(0x100, Seen.last_id);
     // One that threw gives nothing back
     Seen.throw = 1;
-    try testing.expectEqual(Handle.none, Child.call(@enumFromInt(0x100), 5));
+    try testing.expectEqual(Handle.none, Child.call(@fromBackingInt(@intCast(0x100)), 5));
 
     // A struct's still the caller's, after the flag
     const Position = Adapter(*const fn (Handle, *Vec3) callconv(.c) void, Engine, "get_position", .{ .kind = .entity, .pending = 1 });
     Position.target = @intFromPtr(&Seen.position);
     var v: Vec3 = .{};
-    Position.call(@enumFromInt(7), &v);
+    Position.call(@fromBackingInt(@intCast(7)), &v);
     try testing.expectEqual(5, v.y);
     try testing.expectEqual(7, Seen.last_id);
 }
@@ -906,10 +906,10 @@ test "C# strings and arrays read the same as Unity 7's" {
     var out: std.ArrayList(Handle) = .empty;
     defer out.deinit(testing.allocator);
     try (List{ .kind = .objects, .at = @intFromPtr(&array) }).read(testing.allocator, &out, 10);
-    try testing.expectEqualSlices(Handle, &.{ @enumFromInt(0x10), @enumFromInt(0x30) }, out.items);
+    try testing.expectEqualSlices(Handle, &.{ @fromBackingInt(@intCast(0x10)), @fromBackingInt(@intCast(0x30)) }, out.items);
 
     out.clearRetainingCapacity();
     const ids = [_]u64{ 7, 0, 9 };
     try (List{ .kind = .ids, .at = @intFromPtr(&ids), .len = 3 }).read(testing.allocator, &out, 2);
-    try testing.expectEqualSlices(Handle, &.{@enumFromInt(7)}, out.items);
+    try testing.expectEqualSlices(Handle, &.{@fromBackingInt(@intCast(7))}, out.items);
 }

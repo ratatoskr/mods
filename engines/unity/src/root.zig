@@ -196,8 +196,8 @@ const Find = struct {
         const out = try gpa.alloc(schema.UnityObject, found.items.len);
         defer gpa.free(out);
         for (found.items, out) |*x, *o| o.* = .{
-            .id = @intFromEnum(x.object),
-            .transform = @intFromEnum(x.transform),
+            .id = @backingInt(x.object),
+            .transform = @backingInt(x.transform),
             .name = x.name.get(),
             .position = x.position,
         };
@@ -209,12 +209,12 @@ const Find = struct {
 const Service = struct {
     pub fn mainCamera(self: *Plugin) u64 {
         if (!self.ready.load(.acquire)) return 0;
-        return @intFromEnum(self.engine.main_camera());
+        return @backingInt(self.engine.main_camera());
     }
 
     pub fn objectOf(self: *Plugin, id: u64) usize {
         if (!self.ready.load(.acquire)) return 0;
-        const h: engine_.Handle = @enumFromInt(id);
+        const h: engine_.Handle = @fromBackingInt(@intCast(id));
         return if (engine_.aliveChecked(h)) engine_.objectOf(h) else 0;
     }
 

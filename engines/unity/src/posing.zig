@@ -764,7 +764,7 @@ pub const Posing = struct {
 
     /// A character, or an object if it's held.
     fn idOf(a: *const Actor) sdk.scene.Id {
-        const id: u64 = @intFromEnum(a.key);
+        const id: u64 = @backingInt(a.key);
         return if (a.parent != .none) sdk.scene.object(id) else sdk.scene.character(id);
     }
 
@@ -1017,12 +1017,12 @@ const FakeUnity = struct {
         }
 
         fn obj(self: *Thing) Handle {
-            return @enumFromInt(@intFromPtr(self));
+            return @fromBackingInt(@intCast(@intFromPtr(self)));
         }
     };
 
     fn of(o: Handle) *Thing {
-        return @ptrFromInt(@as(usize, @intCast(@intFromEnum(o))));
+        return @ptrFromInt(@as(usize, @intCast(@backingInt(o))));
     }
 
     fn name(o: Handle) callconv(.c) engine_.Text {

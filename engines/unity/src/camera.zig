@@ -252,7 +252,7 @@ pub const Camera = struct {
     }
 
     fn objectOf(self: *const Camera, id: u64) ?Handle {
-        for (self.found.items) |f| if (@intFromEnum(f.object) == id) return f.object;
+        for (self.found.items) |f| if (@backingInt(f.object) == id) return f.object;
         return null;
     }
 
@@ -397,7 +397,7 @@ pub const Camera = struct {
 
     fn rename(self: *Camera, s: *Scene, id: u64, name: []const u8) void {
         const m = self.managed orelse return;
-        for (self.found.items) |*f| if (@intFromEnum(f.object) == id) {
+        for (self.found.items) |*f| if (@backingInt(f.object) == id) {
             _ = engine_.invoke(m, "UnityEngine.Object", "set_name", f.object, &.{.{ .kind = .text, .flag = false, .integer = 0, .number = 0, .text = name, .object = 0 }}) catch |err| {
                 log.warn("Couldn't rename a camera: {t}", .{err});
                 return;
@@ -415,11 +415,11 @@ pub const Camera = struct {
     fn tell(self: *Camera) !void {
         const steering = self.target();
         for (self.found.items) |*f| {
-            sdk.scene.set(sdk.scene.camera(@intFromEnum(f.object)), .{ .name = f.name.get() });
-            if (f.object != steering) publishView(self.engine, @intFromEnum(f.object), f.object, .identity);
+            sdk.scene.set(sdk.scene.camera(@backingInt(f.object)), .{ .name = f.name.get() });
+            if (f.object != steering) publishView(self.engine, @backingInt(f.object), f.object, .identity);
         }
         for (self.listed.items) |h| {
-            if (!self.isFound(h)) sdk.scene.remove(sdk.scene.camera(@intFromEnum(h)));
+            if (!self.isFound(h)) sdk.scene.remove(sdk.scene.camera(@backingInt(h)));
         }
         self.listed.clearRetainingCapacity();
         for (self.found.items) |f| try self.listed.append(gpa, f.object);
@@ -523,7 +523,7 @@ pub const Camera = struct {
 
     /// Its entity in Wraith's scene, so the free camera carries on from a cut to another.
     pub fn idOf(camera: Handle) u64 {
-        return @intFromEnum(camera);
+        return @backingInt(camera);
     }
 
     fn isAddedCamera(self: *const Camera, camera: Handle) bool {
@@ -587,8 +587,8 @@ const testing = std.testing;
 const FakeGame = struct {
     var pose: Pose = .{ .position = .{ .x = 1 }, .rotation = .identity, .fov = 60 };
     var writes: u32 = 0;
-    const camera: Handle = @enumFromInt(0x1000);
-    const transform: Handle = @enumFromInt(0x2000);
+    const camera: Handle = @fromBackingInt(@intCast(0x1000));
+    const transform: Handle = @fromBackingInt(@intCast(0x2000));
 
     fn mainCamera() callconv(.c) Handle {
         return camera;
@@ -700,7 +700,7 @@ test "a picked camera takes over, and the one before gets the game's back" {
     try testing.expectEqual(1, FakeGame.writes);
 
     // Picked, so the main camera's left alone
-    const other: Handle = @enumFromInt(0x3000);
+    const other: Handle = @fromBackingInt(@intCast(0x3000));
     cam.active = other;
     try testing.expectEqual(other, cam.target().?);
     cam.steerWith(&tools, FakeGame.camera);
@@ -718,7 +718,7 @@ test "other cameras are left alone" {
     var cam: Camera = .{ .engine = &FakeGame.engine };
     var tools: FakeTools = .{ .on = true };
     FakeGame.writes = 0;
-    cam.steerWith(&tools, @enumFromInt(0x3000));
+    cam.steerWith(&tools, @fromBackingInt(@intCast(0x3000)));
     try testing.expectEqual(0, FakeGame.writes);
 }
 
@@ -757,10 +757,10 @@ test "Unity's camera goes to D3D's way round, landing in the same place" {
 
 /// Two cameras' enabled, depth and target, as Unity has them.
 const FakeView = struct {
-    const picked: Handle = @enumFromInt(0x3000);
-    const other: Handle = @enumFromInt(0x4000);
+    const picked: Handle = @fromBackingInt(@intCast(0x3000));
+    const other: Handle = @fromBackingInt(@intCast(0x4000));
     /// Deeper than both, drawing only UI over them
-    const ui: Handle = @enumFromInt(0x6000);
+    const ui: Handle = @fromBackingInt(@intCast(0x6000));
     var enabled: bool = false;
     var depth: f32 = 0;
     var texture: Handle = .none;
@@ -843,7 +843,7 @@ test "a picked camera goes on screen over the others, and back as it was after" 
     try testing.expectEqual(null, cam.shown);
 
     // One that draws to a texture is left be without the game's runtime to hold it
-    FakeView.texture = @enumFromInt(0x5000);
+    FakeView.texture = @fromBackingInt(@intCast(0x5000));
     cam.showOnScreen(FakeView.picked);
     try testing.expect(!FakeView.enabled);
     try testing.expectEqual(null, cam.shown);
@@ -860,12 +860,12 @@ test "the camera on screen is the deepest that's on and draws to the screen, and
     // The picked one's off, so it's the other
     try testing.expectEqual(FakeView.other, cam.onScreen().?);
 
-    cam.switchTo(@intFromEnum(FakeView.picked));
+    cam.switchTo(@backingInt(FakeView.picked));
     try testing.expectEqual(FakeView.picked, cam.onScreen().?);
     try testing.expectEqual(6, FakeView.depth);
 
     // Back to the game's own, which is on screen again once the picked one's put back
-    cam.switchTo(@intFromEnum(FakeView.other));
+    cam.switchTo(@backingInt(FakeView.other));
     try testing.expectEqual(null, cam.shown);
     try testing.expect(!FakeView.enabled);
     try testing.expectEqual(0, FakeView.depth);
@@ -885,7 +885,7 @@ test "a UI camera drawn over the world isn't the one on screen, however deep it 
     FakeView.texture = .none;
     try testing.expectEqual(FakeView.other, cam.onScreen().?);
     // Switched to, it's over the UI camera too, and counts
-    cam.switchTo(@intFromEnum(FakeView.picked));
+    cam.switchTo(@backingInt(FakeView.picked));
     try testing.expectEqual(11, FakeView.depth);
     try testing.expectEqual(FakeView.picked, cam.onScreen().?);
     cam.showOnScreen(null);
@@ -899,10 +899,10 @@ test "the game's main camera is the one on screen, even under a deeper one, till
     FakeView.depth = 0;
     FakeView.texture = .none;
     try testing.expectEqual(FakeGame.camera, cam.onScreen().?);
-    cam.switchTo(@intFromEnum(FakeView.picked));
+    cam.switchTo(@backingInt(FakeView.picked));
     try testing.expectEqual(FakeView.picked, cam.onScreen().?);
     // Back to the main camera, which needs nothing more
-    cam.switchTo(@intFromEnum(FakeGame.camera));
+    cam.switchTo(@backingInt(FakeGame.camera));
     try testing.expectEqual(null, cam.shown);
     try testing.expectEqual(FakeGame.camera, cam.onScreen().?);
 }
@@ -918,7 +918,7 @@ test "a camera the player added stays where it was put when the free camera leav
     try testing.expectEqual(1, FakeGame.writes);
 
     // Off to another: nothing's written back to the added one, only the free camera's to the new one
-    const other: Handle = @enumFromInt(0x3000);
+    const other: Handle = @fromBackingInt(@intCast(0x3000));
     cam.active = other;
     // Where the other one is, as the fake has one pose for both
     FakeGame.pose.position = .{ .x = 2 };

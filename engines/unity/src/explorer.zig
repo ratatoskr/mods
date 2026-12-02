@@ -779,7 +779,7 @@ pub const Explorer = struct {
 
     fn drawNode(self: *Explorer, tree: *const Tree, i: usize) void {
         const n = &tree.nodes[i];
-        const node = ui.pickNode(ui.format("{s}###{x}", .{ if (n.name.len > 0) n.name else "(no name)", @intFromEnum(n.target.transform) }), .{
+        const node = ui.pickNode(ui.format("{s}###{x}", .{ if (n.name.len > 0) n.name else "(no name)", @backingInt(n.target.transform) }), .{
             .picked = n.target.transform == self.picked.transform,
             .leaf = n.first_child < 0,
             .dim = !n.active,
@@ -802,7 +802,7 @@ pub const Explorer = struct {
             }
             shown += 1;
             const parent = if (n.parent >= 0) tree.nodes[@intCast(n.parent)].name else "";
-            if (ui.selectable(ui.format("{s}  {s}###{x}", .{ n.name, parent, @intFromEnum(n.target.transform) }), n.target.transform == self.picked.transform)) self.pick(n.target);
+            if (ui.selectable(ui.format("{s}  {s}###{x}", .{ n.name, parent, @backingInt(n.target.transform) }), n.target.transform == self.picked.transform)) self.pick(n.target);
         }
         if (shown == 0) ui.textDisabled("Nothing's called that.", .{});
     }
@@ -907,7 +907,7 @@ pub const Explorer = struct {
     }
 
     fn dragLocal(self: *Explorer, d: *const Details, label: [:0]const u8, what: @FieldType(@FieldType(Action, "set_local"), "what"), value: Vec3, speed: f32) void {
-        const key = std.hash.Wyhash.hash(@intFromEnum(d.target.transform), label);
+        const key = std.hash.Wyhash.hash(@backingInt(d.target.transform), label);
         var v = if (self.held_key == key) Vec3{ .x = self.held_floats[0], .y = self.held_floats[1], .z = self.held_floats[2] } else value;
         ui.setNextItemWidth(ui.fill);
         const changed = ui.drag(ui.format("{s}", .{label}), &v, speed);
@@ -943,7 +943,7 @@ pub const Explorer = struct {
     }
 
     fn drawValue(self: *Explorer, comp: *const Component, f: *const Field) void {
-        const key = std.hash.Wyhash.hash(@intFromEnum(comp.object), f.name);
+        const key = std.hash.Wyhash.hash(@backingInt(comp.object), f.name);
         const held = self.held_key == key;
         switch (f.value) {
             .unknown => ui.textDisabled("...", .{}),

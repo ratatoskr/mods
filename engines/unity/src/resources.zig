@@ -177,7 +177,7 @@ pub const Loads = struct {
         if (self.knownBundle(id)) |n| return n;
         if (id == 0) return .{};
         const get = self.ids.name orelse return .{};
-        const t = get(@enumFromInt(id));
+        const t = get(@fromBackingInt(@intCast(id)));
         defer t.deinit();
         var buf: [max_chars * 3]u8 = undefined;
         const n: Name = .init(t.read(&buf));
