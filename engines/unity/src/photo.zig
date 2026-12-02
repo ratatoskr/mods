@@ -141,15 +141,7 @@ const Calls = struct {
     };
 
     fn find(m: W.Managed) Calls {
-        var out: Calls = .{};
-        inline for (@typeInfo(Calls).@"struct".field_names) |field| {
-            const want = @field(names, field);
-            const F = @typeInfo(@FieldType(Calls, field)).optional.child;
-            @field(out, field) = inline for (1..want.len) |i| {
-                if (m.icall(want[0], want[i])) |at| break @as(F, @ptrFromInt(at)) else |_| {}
-            } else null;
-        }
-        return out;
+        return engine_.findOptionalCalls(Calls, names, m);
     }
 
     fn canvases(c: *const Calls) bool {
