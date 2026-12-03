@@ -286,6 +286,24 @@ pub const List = extern struct {
     }
 };
 
+/// A C# array's items, laid out the runtime's way. Main thread, before anything can collect or move it.
+pub fn arrayItems(array: usize) []const usize {
+    if (array == 0) return &.{};
+    const b = bindings orelse return &.{};
+    const len: usize = if (b.coreclr) @as(*const u32, @ptrFromInt(array + word)).* else @as(*const usize, @ptrFromInt(array + array_length)).*;
+    const items: [*]const usize = @ptrFromInt(array + @as(usize, if (b.coreclr) 2 * word else array_items));
+    return items[0..len];
+}
+
+/// A C# `byte[]`'s bytes. Main thread, before anything can collect or move it.
+pub fn arrayBytes(array: usize) []const u8 {
+    if (array == 0) return &.{};
+    const b = bindings orelse return &.{};
+    const len: usize = if (b.coreclr) @as(*const u32, @ptrFromInt(array + word)).* else @as(*const usize, @ptrFromInt(array + array_length)).*;
+    const bytes: [*]const u8 = @ptrFromInt(array + @as(usize, if (b.coreclr) 2 * word else array_items));
+    return bytes[0..len];
+}
+
 /// How this Unity hands objects to engine calls, found once.
 const Bindings = struct {
     gen: Generation,
@@ -673,7 +691,7 @@ fn Adapter(comptime F: type, comptime T: type, comptime field: []const u8, compt
     const P = paramsOf(F);
     const R = returnOf(F);
     const out = outOf(R);
-    const n = if (s.drop) P.len - 1 else P.len;
+    const n = if (s.drop) P.len -| 1 else P.len;
     const by_ref = s.kind == .entity and out != .plain and !(out == .list and s.back != .ref);
     const real = comptime blk: {
         var ps: [P.len + 3]type = undefined;

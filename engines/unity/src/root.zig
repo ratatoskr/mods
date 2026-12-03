@@ -19,6 +19,7 @@ const scene_ = @import("scene.zig");
 const Scene = scene_.Scene;
 const Explorer = @import("explorer.zig").Explorer;
 const Loads = @import("resources.zig").Loads;
+const Library = @import("library.zig").Library;
 
 pub const std_options: std.Options = .{ .logFn = sdk.logFn };
 pub const panic = sdk.panic;
@@ -48,6 +49,8 @@ pub const Plugin = struct {
     loads: Loads = .{},
     /// The game's GameObjects in the Workbench's World
     explorer: Explorer = .{},
+    /// Loaded bundles and objects in the Workbench's Resources
+    library: Library = .{},
 
     pub const services = .{unity};
 
@@ -78,6 +81,8 @@ pub const Plugin = struct {
     }
 
     pub fn stop(self: *Plugin) void {
+        self.loads.library = null;
+        self.library.stop();
         self.loads.stop();
         // Waits for its tick and panel, which use the scene
         self.explorer.stop();
@@ -141,6 +146,9 @@ pub const Plugin = struct {
             return err;
         };
         if (self.scene) |*s| self.explorer.start(self.ctx, &self.engine, s, managed, self.camera.tools, self.ticks) catch |err| log.warn("Nothing of Unity's in the Workbench: {t}", .{err});
+        self.library.loads = &self.loads;
+        self.library.start(self.ctx, managed, self.ticks);
+        self.loads.library = &self.library;
         log.info("Ready", .{});
         // If neither fires, this Unity renders some other way, which is worth knowing
         try io.sleep(.fromSeconds(10), .awake);
@@ -254,4 +262,6 @@ test {
     _ = @import("viewport.zig");
     _ = @import("scene.zig");
     _ = @import("resources.zig");
+    _ = @import("library.zig");
+    _ = @import("addressables.zig");
 }

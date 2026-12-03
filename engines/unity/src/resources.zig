@@ -5,6 +5,7 @@ const std = @import("std");
 const sdk = @import("wraith_sdk");
 
 const engine_ = @import("engine.zig");
+const Library = @import("library.zig").Library;
 
 const W = sdk.api.wraith;
 const R = W.Resources;
@@ -49,6 +50,10 @@ pub const Loads = struct {
     /// Unity 7's, whose objects are `EntityId`s
     entity: bool = false,
     ids: Ids = .{},
+    /// Told when bundles load, so Resources' explorer lists them again
+    library: ?*Library = null,
+    /// Every bundle file asked for, so the explorer can read them
+    paths: std.StringHashMapUnmanaged(void) = .empty,
 
     /// Blocks while the game's runtime looks, so not on the render thread.
     pub fn start(self: *Loads, wraith: W.Api, managed: W.Managed) void {
@@ -75,6 +80,40 @@ pub const Loads = struct {
         self.feed = null;
         self.bundles.deinit(gpa);
         self.types.deinit(gpa);
+        self.forgetPaths();
+        self.paths.deinit(gpa);
+    }
+
+    fn forgetPaths(self: *Loads) void {
+        var it = self.paths.keyIterator();
+        while (it.next()) |k| gpa.free(k.*);
+        self.paths.clearRetainingCapacity();
+    }
+
+    fn rememberPath(self: *Loads, path: []const u8) void {
+        if (path.len == 0) return;
+        self.lock.lock();
+        defer self.lock.unlock();
+        if (self.paths.contains(path)) return;
+        if (self.paths.count() >= max_known) self.forgetPaths();
+        const copy = gpa.dupe(u8, path) catch return;
+        self.paths.put(gpa, copy, {}) catch gpa.free(copy);
+    }
+
+    /// The file a bundle called `name` was loaded from, as Unity names bundles by their files, into `buf`.
+    pub fn pathOf(self: *Loads, name: []const u8, buf: []u8) ?[]const u8 {
+        self.lock.lock();
+        defer self.lock.unlock();
+        var it = self.paths.keyIterator();
+        while (it.next()) |k| {
+            const base = std.fs.path.basename(k.*);
+            const stem = base[0 .. base.len - std.fs.path.extension(base).len];
+            if (!std.ascii.eqlIgnoreCase(base, name) and !std.ascii.eqlIgnoreCase(stem, name)) continue;
+            if (k.len > buf.len) return null;
+            @memcpy(buf[0..k.len], k.*);
+            return buf[0..k.len];
+        }
+        return null;
     }
 
     fn hookAll(self: *Loads, comptime injected: bool) void {
@@ -146,6 +185,7 @@ pub const Loads = struct {
     fn report(self: *Loads, kind: R.Kind, ids: []const R.Id, type_name: []const u8, outcome: R.Outcome) void {
         const f = self.feed orelse return;
         f.report(.{ .kind = kind, .ids = ids, .type = type_name, .outcome = outcome });
+        if (kind == .bundle and outcome == .loaded) if (self.library) |l| l.changed();
     }
 
     fn remember(self: *Loads, object: u64, name: []const u8) void {
@@ -285,6 +325,7 @@ fn Bundle(comptime injected: bool, comptime later: bool) type {
             var buf: [max_chars * 3]u8 = undefined;
             const p = textOf(injected, path, &buf);
             self.remember(got, std.fs.path.basename(p));
+            self.rememberPath(p);
             self.report(.bundle, &.{.{ .form = .path, .scope = "", .text = p, .value = 0 }}, "", outcomeOf(later, got));
             return got;
         }
@@ -430,6 +471,7 @@ fn Bundle7(comptime method: []const u8, comptime later: bool) type {
             var buf: [max_chars * 3]u8 = undefined;
             const p = textOf(true, path, &buf);
             self.remember(key, std.fs.path.basename(p));
+            self.rememberPath(p);
             self.report(.bundle, &.{.{ .form = .path, .scope = "", .text = p, .value = 0 }}, "", outcome);
         }
     };
