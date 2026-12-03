@@ -64,7 +64,10 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
         /// A posed model. Only its own model's updates touch it.
         const Seen = struct {
             id: sdk.scene.Id,
+            /// The game's, like C_CHR000
             name: Text,
+            /// The name table's, like Rean, if it has one
+            friendly: Text = .{},
             /// From `shapeOf`, since another model can reuse the address
             shape: u64 = 0,
             /// Posed by its nodes, being rigid, else by its skins' joints
@@ -270,7 +273,12 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
         fn entry(self: *Self, key: usize, id: sdk.scene.Id, rigid: bool, chara: ?*Chara) !*Seen {
             if (self.find(key)) |v| return v;
             const v = try gpa.create(Seen);
-            v.* = .{ .id = id, .rigid = rigid, .name = .of(if (chara) |c| nameOf(c) else "") };
+            v.* = .{
+                .id = id,
+                .rigid = rigid,
+                .name = .of(if (chara) |c| objectName(c) else ""),
+                .friendly = .of(if (chara) |c| fromTable(c.chrid) orelse "" else ""),
+            };
             self.lock.lock();
             defer self.lock.unlock();
             const got = self.seen.getOrPut(gpa, key) catch |err| {
@@ -437,6 +445,7 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
         fn place(v: *Seen, to_world: Mat4) void {
             if (v.sent) |was| if (near(was, to_world)) return;
             sdk.scene.setSkeleton(v.id, v.name.get(), to_world, v.bones.items);
+            sdk.scene.setFriendly(v.id, v.friendly.get());
             v.sent = to_world;
         }
 
@@ -686,12 +695,12 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             return p[0..len(skel.joint_count)];
         }
 
-        /// From t_name, else its object's, like C_CHR000.
-        fn nameOf(chara: *const Chara) []const u8 {
-            if (fromTable(chara.chrid)) |name| return name;
+        /// Its object's, like C_CHR000.
+        fn objectName(chara: *const Chara) []const u8 {
             return std.mem.span(@as([*:0]const u8, @ptrCast(&chara.name)));
         }
 
+        /// t_name's, like Rean.
         fn fromTable(chrid: i16) ?[]const u8 {
             if (chrid == -1) return null;
             const game = (G.Game.instance() catch return null) orelse return null;

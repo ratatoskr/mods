@@ -312,7 +312,9 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
             const live = self.service.active();
             const model_name = nameOf(root);
             const from_table = if (has_chara) (if (chara) |c| names.nameOf(G, c.chrid) else null) else null;
-            const name = from_table orelse if (model_name.len > 0) model_name else "?";
+            // The model's own, with the name table's to show beside it
+            const name = if (model_name.len > 0) model_name else from_table orelse "?";
+            const friendly = if (model_name.len > 0) from_table orelse "" else "";
             const id = if (on != null) sdk.scene.object(@intFromPtr(model)) else sdk.scene.character(@intFromPtr(model));
             if (live) {
                 // Relative to the model's node, which the game moves it by. Its world's kept for what's unchanged
@@ -324,6 +326,7 @@ pub fn Posing(comptime G: type, comptime Speed: type) type {
                 var placed = to_world;
                 const moved = world != null and on == null and self.service.place(id, &placed);
                 sdk.scene.setSkeleton(id, name, placed, bones);
+                sdk.scene.setFriendly(id, friendly);
                 if (on) |att| sdk.scene.setAttached(id, att.parent, att.bone());
                 if (world != null) for (matrices) |*m| {
                     m.* = m.mul(from_world);

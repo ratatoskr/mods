@@ -167,12 +167,13 @@ pub fn Posing(comptime G: type) type {
             const from_world = to_world.inverse().?;
             for (posed, game) |*p, g| p.* = g.mul(from_world);
 
-            var name_buf: [48]u8 = undefined;
             const id = sdk.scene.character(@intFromPtr(object));
             // Where the player's moved it
             var placed = to_world;
             const moved = self.service.place(id, &placed);
-            sdk.scene.setSkeleton(id, nameOf(&name_buf, object, model), placed, bones);
+            const names = namesOf(object, model);
+            sdk.scene.setSkeleton(id, names.name, placed, bones);
+            sdk.scene.setFriendly(id, names.friendly);
             self.service.pose(id, &posed[0]);
             // Back into the world, the game's own exactly where unchanged
             for (posed, game) |*p, g| {
@@ -229,11 +230,12 @@ pub fn Posing(comptime G: type) type {
         }
 
         /// Like `ADOL (c0005)`.
-        fn nameOf(buf: []u8, object: *const Object, model: *const Model) []const u8 {
+        /// Its model's file, with its object's id to show beside it.
+        fn namesOf(object: *const Object, model: *const Model) struct { name: []const u8, friendly: []const u8 } {
             const id = std.mem.sliceTo(&object.id, 0);
             const file = std.mem.sliceTo(&model.file, 0);
-            if (id.len == 0) return if (file.len > 0) file else "?";
-            return std.fmt.bufPrint(buf, "{s} ({s})", .{ id, file }) catch id;
+            if (file.len == 0) return .{ .name = if (id.len > 0) id else "?", .friendly = "" };
+            return .{ .name = file, .friendly = id };
         }
 
         /// A model's nodes as bones, parents before their children.

@@ -102,9 +102,31 @@ pub fn some(h: Handle) ?Handle {
     return if (h == .none) null else h;
 }
 
-/// The game runtime's lookups, waited for. Off the game and render threads. Lists go in `a`.
+/// The game runtime's lookups, waited for. Off the game and render threads. Lists and their text go in `a`.
 pub const lookup = struct {
     const rt = sdk.salamander.rt;
+
+    /// What a lookup gave back, text and all. Its own is freed once this thread takes another.
+    fn kept(comptime T: type, a: std.mem.Allocator, w: anytype) !T {
+        return copied(T, a, try rt.fromWire(T, a, w));
+    }
+
+    fn copied(comptime T: type, a: std.mem.Allocator, v: T) !T {
+        switch (@typeInfo(T)) {
+            .pointer => |p| {
+                if (p.size != .slice) return v;
+                const out = try a.alloc(p.child, v.len);
+                for (v, out) |x, *o| o.* = try copied(p.child, a, x);
+                return out;
+            },
+            .@"struct" => {
+                var out = v;
+                inline for (@typeInfo(T).@"struct".field_names) |n| @field(out, n) = try copied(@FieldType(T, n), a, @field(v, n));
+                return out;
+            },
+            else => return v,
+        }
+    }
 
     pub fn icall(managed: W.Managed, class: []const u8, name: []const u8) !usize {
         return sdk.tasks.wait(managed.icall(class, name));
@@ -131,19 +153,19 @@ pub const lookup = struct {
     }
 
     pub fn find(a: std.mem.Allocator, managed: W.Managed, class: []const u8) !W.Managed.Class {
-        return rt.fromWire(W.Managed.Class, a, try sdk.tasks.wait(managed.find(class)));
+        return kept(W.Managed.Class, a, try sdk.tasks.wait(managed.find(class)));
     }
 
     pub fn fields(a: std.mem.Allocator, managed: W.Managed, class: []const u8) ![]const W.Managed.Field {
-        return rt.fromWire([]const W.Managed.Field, a, try sdk.tasks.wait(managed.fields(class)));
+        return kept([]const W.Managed.Field, a, try sdk.tasks.wait(managed.fields(class)));
     }
 
     pub fn methods(a: std.mem.Allocator, managed: W.Managed, class: []const u8) ![]const W.Managed.Method {
-        return rt.fromWire([]const W.Managed.Method, a, try sdk.tasks.wait(managed.methods(class)));
+        return kept([]const W.Managed.Method, a, try sdk.tasks.wait(managed.methods(class)));
     }
 
     pub fn images(a: std.mem.Allocator, managed: W.Managed) ![]const []const u8 {
-        return rt.fromWire([]const []const u8, a, try sdk.tasks.wait(managed.images()));
+        return kept([]const []const u8, a, try sdk.tasks.wait(managed.images()));
     }
 };
 

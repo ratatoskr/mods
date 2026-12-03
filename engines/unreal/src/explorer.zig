@@ -3,10 +3,11 @@
 //! components and properties, read through the engine's reflection and changed in place. Classes
 //! lists every class, struct and enum with their properties and functions.
 //!
-//! Everything that reads the game happens in a tick on the game thread, and only while a panel's
-//! open, where every object in the engine's array is alive. The panels draw on the Workbench's own
-//! thread from what the tick last published, and their changes go back through a queue. The object
-//! array's walked a slice a tick, so a big game never holds up a frame for long.
+//! Everything that reads the game happens in a tick on the game thread, and only while World's
+//! watching or Classes is open, where every object in the engine's array is alive. World is Wraith's,
+//! fed what the tick reads; Classes draws on the Workbench's own thread from what the tick last
+//! published. Changes from both come back through queues. The object array's walked a slice a tick,
+//! so a big game never holds up a frame for long.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -62,8 +63,6 @@ const Call = struct {
 const max_params = 1024;
 
 pub const TransformPart = enum { location, rotation, scale };
-
-pub const gizmo_tools = [_][:0]const u8{ "No gizmo", "Move", "Rotate", "Scale" };
 
 /// A bool property's byte and bit.
 const Bit = struct { offset: usize, mask: u8 };
@@ -153,6 +152,8 @@ pub const Prop = struct {
 
 pub const Section = struct {
     name: []const u8,
+    /// Whose properties they are, for Show class
+    class: usize,
     first: u32,
     count: u32,
 };
@@ -211,10 +212,10 @@ pub const ClassDetails = struct {
     functions: []const Func = &.{},
 };
 
-/// Lines for the clipboard aren't needed from the tick, the tree has it all.
 const Action = union(enum) {
-    select: usize,
     select_class: usize,
+    /// In Classes, from World's Show class: the object's class, or the section's if it's not 0
+    show_class: struct { object: usize, class: usize },
     find_instance: usize,
     /// Plain bytes somewhere in an object: numbers, enums and float structs
     set_bytes: struct { object: usize, at: usize, bytes: [32]u8, len: u8 },
@@ -223,8 +224,76 @@ const Action = union(enum) {
     set_transform: struct { object: usize, part: TransformPart, value: [3]f64 },
     call: struct { object: usize, function: usize },
     focus: usize,
+    /// Dragged with the gizmo to `world`, changing what `tool` does
+    moved: struct { object: usize, world: Mat4, tool: u8 },
+    /// It and what's under it, for the clipboard
+    copy: usize,
     refresh,
 };
+
+/// Text a World action carries is only in the field it changes, which Unreal doesn't take.
+fn actionOf(a: W.World.Action) ?Action {
+    // Objects are addresses, which fit
+    const id: usize = @truncate(a.id);
+    return switch (a.kind) {
+        .set_field => fieldAction(a),
+        .set_hidden => .{ .set_hidden = .{ .object = id, .on = a.hidden } },
+        .set_part => .{ .set_transform = .{ .object = id, .part = switch (a.part) {
+            .rotation => .rotation,
+            .scale => .scale,
+            else => .location,
+        }, .value = .{ a.vec.x, a.vec.y, a.vec.z } } },
+        .move => .{ .moved = .{ .object = id, .world = a.world, .tool = switch (a.part) {
+            .rotation => 2,
+            .scale => 3,
+            else => 1,
+        } } },
+        .focus => .{ .focus = id },
+        .call => .{ .call = .{ .object = id, .function = @truncate(a.function) } },
+        .show_class => .{ .show_class = .{ .object = id, .class = @truncate(a.section) } },
+        .copy => .{ .copy = id },
+        .refresh => .refresh,
+        _ => null,
+    };
+}
+
+/// A property set to what the player typed or dragged, at the address it's keyed by.
+fn fieldAction(a: W.World.Action) ?Action {
+    const v = a.value;
+    const at: usize = @truncate(a.field);
+    const id: usize = @truncate(a.id);
+    if (v.kind == .flag) return .{ .set_bit = .{ .object = id, .at = at, .mask = a.bit, .on = v.flag } };
+    var out: Action = .{ .set_bytes = .{ .object = id, .at = at, .bytes = undefined, .len = 0 } };
+    const s = &out.set_bytes;
+    switch (v.kind) {
+        .integer => {
+            s.len = @min(if (a.bytes == 0) 4 else a.bytes, 8);
+            @memcpy(s.bytes[0..s.len], std.mem.asBytes(&v.integer)[0..s.len]);
+        },
+        .number => if (a.bytes == 8) {
+            @memcpy(s.bytes[0..8], std.mem.asBytes(&v.number));
+            s.len = 8;
+        } else {
+            const x: f32 = @floatCast(v.number);
+            @memcpy(s.bytes[0..4], std.mem.asBytes(&x));
+            s.len = 4;
+        },
+        .floats => {
+            const n: u8 = @min(v.count, 4);
+            if (a.bytes == 8) {
+                s.len = n * 8;
+                @memcpy(s.bytes[0..s.len], std.mem.sliceAsBytes(v.floats[0..n]));
+            } else {
+                var x: [4]f32 = undefined;
+                for (&x, v.floats) |*o, y| o.* = @floatCast(y);
+                s.len = n * 4;
+                @memcpy(s.bytes[0..s.len], std.mem.sliceAsBytes(x[0..n]));
+            }
+        },
+        else => return null,
+    }
+    return out;
+}
 
 const Raw = struct { object: usize, outer: usize, class: usize };
 
@@ -255,30 +324,22 @@ pub const Explorer = struct {
     /// For others' panels that name `unreal` as their parent
     holder: sdk.workbench.Holder = .{ .options = .{ .title = "Unreal", .kind = "unreal" } },
     tab: ?sdk.workbench.Tab = null,
-    scene_panel: ?sdk.workbench.Panel = null,
     classes_panel: ?sdk.workbench.Panel = null,
+    view: ?W.World.View = null,
 
-    tree: sdk.workbench.Latest(Tree) = .{},
-    details: sdk.workbench.Latest(Details) = .{},
     classes: sdk.workbench.Latest(ClassList) = .{},
     class_details: sdk.workbench.Latest(ClassDetails) = .{},
     actions: sdk.workbench.Queue(Action) = .{},
-    /// An instance the tick found, for World to pick
-    found_instance: sdk.atomic.Value(usize) = .init(0),
-    /// Handles on the picked actor. Wraith draws them, and every call's fine from any thread
-    gizmo: ?sdk.overlay.Gizmo = null,
-    /// Which of `gizmo_tools`, set from the panel
-    gizmo_tool: sdk.atomic.Value(u8) = .init(1),
-    /// The actor the panel's on, so the gizmo never shows on one picked before
-    gizmo_actor: sdk.atomic.Value(usize) = .init(0),
+    /// A class the tick's been asked to show, for Classes to pick
+    class_wanted: sdk.atomic.Value(usize) = .init(0),
 
     // Game thread from here down
-    /// The gizmo's been told to show, and not to hide since
-    gizmo_shown: bool = false,
     walk: ?Walk = null,
-    unpublished_tree: ?Tree = null,
+    tree_arena: std.heap.ArenaAllocator = .init(gpa),
+    /// The last one handed to World, in `tree_arena`, for components and copies
+    tree: ?Tree = null,
+    details_arena: std.heap.ArenaAllocator = .init(gpa),
     unpublished_classes: ?ClassList = null,
-    unpublished_details: ?Details = null,
     unpublished_class: ?ClassDetails = null,
     tree_due: u64 = 0,
     classes_due: u64 = 0,
@@ -290,62 +351,52 @@ pub const Explorer = struct {
     /// Where enums keep their names, worked out from the first one asked about
     enum_names: ?usize = null,
     enum_names_tried: bool = false,
-    /// The class list's gone out at least once, for Show class from Scene
+    /// The class list's gone out at least once, for Show class from World
     classes_listed: bool = false,
 
     // Workbench thread from here down
-    filter: [128:0]u8 = @splat(0),
-    split: ui.Split = .{ .direction = .down, .ratio = 0.5 },
     class_split: ui.Split = .{ .direction = .across, .ratio = 0.4 },
     class_filter: [128:0]u8 = @splat(0),
-    /// What the inspector shows, and the tree's row for it
-    picked: usize = 0,
-    picked_node: usize = 0,
-    picked_function: usize = 0,
     picked_class: usize = 0,
-    held_key: u64 = 0,
-    held_floats: [4]f64 = undefined,
-    held_number: f64 = 0,
-    held_integer: i64 = 0,
-    gizmo_choice: usize = 1,
-    gizmo_world: bool = false,
 
-    /// Not on the game thread, since finding the classes walks every object. Panels and all, or
-    /// nothing if this Unreal's missing what it needs.
-    pub fn start(self: *Explorer, ue: *const Unreal, world: *const World, loop: *Loop, tools: ?W.FreeCamera) !void {
+    /// Not on the game thread, since finding the classes walks every object. World, Classes and
+    /// all, or nothing if this Unreal's missing what it needs.
+    pub fn start(self: *Explorer, ctx: *sdk.Context, ue: *const Unreal, world: *const World, loop: *Loop, tools: ?W.FreeCamera) !void {
         self.* = .{ .ue = ue, .world = world, .loop = loop, .tools = tools };
         self.found = try find(ue);
         errdefer self.removeTabs();
         self.tab = try sdk.workbench.addHolder(&self.holder);
-        self.scene_panel = try sdk.workbench.addPanel(self, drawScene, .{ .title = "Unreal", .kind = "scene", .parent = "wraith/world" });
         self.classes_panel = try sdk.workbench.addPanel(self, drawClasses, .{ .title = "Unreal", .kind = "classes", .parent = "wraith/classes" });
-        // No gizmo without the overlay, but the panels are still fine
-        self.gizmo = sdk.overlay.addGizmo() catch null;
-        if (self.gizmo) |g| g.setTool(.move);
+        self.view = try ctx.wraith.world().add(.{ .title = "Unreal", .noun = "actors", .hide_help = "Its SetActorHiddenInGame" }, .init(self, onAct));
     }
 
     fn removeTabs(self: *Explorer) void {
-        if (self.scene_panel) |p| p.remove();
+        if (self.view) |v| v.remove();
         if (self.classes_panel) |p| p.remove();
         if (self.tab) |t| t.remove();
-        self.scene_panel = null;
+        self.view = null;
         self.classes_panel = null;
         self.tab = null;
     }
 
     /// Waits for a draw in flight. Call it before the game thread's ticks stop for good.
     pub fn stop(self: *Explorer) void {
-        if (self.gizmo) |g| g.remove();
-        self.gizmo = null;
         self.removeTabs();
         if (self.walk) |*w| w.deinit();
         self.walk = null;
         self.sorts.deinit(gpa);
-        self.tree.deinit();
-        self.details.deinit();
+        self.tree_arena.deinit();
+        self.details_arena.deinit();
         self.classes.deinit();
         self.class_details.deinit();
         self.actions.deinit();
+    }
+
+    /// From Wraith's threads: queued for the tick, and Classes brought up for Show class.
+    fn onAct(self: *Explorer, a: W.World.Action) void {
+        const action = actionOf(a) orelse return;
+        self.actions.push(action);
+        if (action == .show_class) if (self.classes_panel) |p| p.focus();
     }
 
     fn find(ue: *const Unreal) !Found {
@@ -390,28 +441,32 @@ pub const Explorer = struct {
     /// Game thread, once a tick.
     pub fn tick(self: *Explorer) void {
         for (self.actions.drain()) |a| self.apply(a);
-        self.tickGizmo();
-        const scene_open = if (self.scene_panel) |p| p.isOpen() else false;
+        const view = self.view orelse return;
+        const watched = view.watched();
         const classes_open = if (self.classes_panel) |p| p.isOpen() else false;
-        if (!scene_open and !classes_open) return;
+        if (!watched and !classes_open) return;
         const now = sdk.timing.now();
+        if (watched) {
+            const picked: usize = @truncate(view.picked());
+            if (picked != self.selected) {
+                self.selected = picked;
+                self.details_due = 0;
+            }
+            self.tickGizmo(view);
+        }
 
-        if (self.unpublished_tree) |t| {
-            if (self.tree.publish(t)) self.unpublished_tree = null;
-        } else if (self.unpublished_classes) |c| {
+        if (self.unpublished_classes) |c| {
             if (self.classes.publish(c)) self.unpublished_classes = null;
         } else if (self.walk) |*w| {
-            self.walkSome(w, scene_open, classes_open, now);
-        } else if ((scene_open and now >= self.tree_due) or (classes_open and now >= self.classes_due)) {
+            self.walkSome(w, view, watched, classes_open, now);
+        } else if ((watched and now >= self.tree_due) or (classes_open and now >= self.classes_due)) {
             self.startWalk();
         }
 
-        if (self.unpublished_details) |d| {
-            if (self.details.publish(d)) self.unpublished_details = null;
-        } else if (scene_open and self.selected != 0 and now >= self.details_due) {
+        if (watched and self.selected != 0 and now >= self.details_due) {
             self.details_due = now + details_every_ns;
-            const d = self.readDetails(self.details.next(), self.selected);
-            if (!self.details.publish(d)) self.unpublished_details = d;
+            _ = self.details_arena.reset(.retain_capacity);
+            view.details(self.readDetails(self.details_arena.allocator(), self.selected));
         }
 
         if (self.unpublished_class) |c| {
@@ -444,7 +499,7 @@ pub const Explorer = struct {
         return self.ue.objects.getPlain(i);
     }
 
-    fn walkSome(self: *Explorer, w: *Walk, scene_open: bool, classes_open: bool, now: u64) void {
+    fn walkSome(self: *Explorer, w: *Walk, view: W.World.View, watched: bool, classes_open: bool, now: u64) void {
         const started = sdk.timing.now();
         while (w.at < w.count) : (w.at += 1) {
             if (w.at % 256 == 0 and sdk.timing.now() - started > walk_budget_ns) return;
@@ -461,10 +516,12 @@ pub const Explorer = struct {
                 .level, .other => {},
             }
         }
-        if (scene_open) {
+        if (watched) {
             self.tree_due = now + tree_every_ns;
+            _ = self.tree_arena.reset(.retain_capacity);
             const t = self.link(w);
-            if (!self.tree.publish(t)) self.unpublished_tree = t;
+            self.tree = t;
+            self.publishTree(view, t);
         }
         if (classes_open or !self.classes_listed) {
             self.classes_listed = true;
@@ -507,7 +564,7 @@ pub const Explorer = struct {
 
     /// Levels first, each actor under its level or what it's attached to, children by name.
     fn link(self: *Explorer, w: *Walk) Tree {
-        const a = self.tree.next();
+        const a = self.tree_arena.allocator();
         var nodes: std.ArrayList(Node) = .empty;
         var at_of: std.AutoHashMapUnmanaged(usize, i32) = .empty;
         defer at_of.deinit(gpa);
@@ -594,6 +651,35 @@ pub const Explorer = struct {
         return .{ .nodes = nodes.items, .comps = flat, .first_root = first_root, .cut = w.actors.items.len >= max_actors };
     }
 
+    /// Hands World the tree, levels first and children in name order, as `link` put them.
+    fn publishTree(self: *Explorer, view: W.World.View, t: Tree) void {
+        _ = self;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const out = arena.allocator().alloc(W.World.Node, t.nodes.len) catch return;
+        var n: usize = 0;
+        // Each list in order, with no stack to run out of
+        var stack: std.ArrayList(i32) = .empty;
+        stack.append(arena.allocator(), t.first_root) catch return;
+        while (stack.pop()) |first| {
+            var at = first;
+            while (at >= 0) : (at = t.nodes[@intCast(at)].next) {
+                const node = &t.nodes[@intCast(at)];
+                out[n] = .{
+                    .id = node.object,
+                    .parent = if (node.parent >= 0) t.nodes[@intCast(node.parent)].object else 0,
+                    .name = node.name,
+                    .type = node.class,
+                    .hidden = node.hidden,
+                    .group = node.level,
+                };
+                n += 1;
+                if (node.first_child >= 0) stack.append(arena.allocator(), node.first_child) catch return;
+            }
+        }
+        view.tree(out[0..n], t.cut);
+    }
+
     fn listClasses(self: *Explorer, w: *Walk) ClassList {
         const a = self.classes.next();
         var buf: [256]u8 = undefined;
@@ -635,19 +721,22 @@ pub const Explorer = struct {
 
     fn apply(self: *Explorer, action: Action) void {
         switch (action) {
-            .select => |obj| {
-                self.selected = obj;
-                self.details_due = 0;
-            },
             .select_class => |class| {
                 self.selected_class = class;
                 self.class_due = true;
+            },
+            .show_class => |s| {
+                const class = if (s.class != 0) s.class else if (self.alive(s.object)) self.ue.classOf(s.object) orelse return else return;
+                if (!self.alive(class)) return;
+                self.selected_class = class;
+                self.class_due = true;
+                self.class_wanted.store(class, .release);
             },
             .find_instance => |class| if (self.alive(class)) {
                 const found = self.instanceOf(class) orelse return;
                 self.selected = found;
                 self.details_due = 0;
-                self.found_instance.store(found, .release);
+                if (self.view) |v| v.pick(found);
             },
             .set_bytes => |s| if (self.alive(s.object)) {
                 sdk.mem.Memory.local.write(s.at, s.bytes[0..s.len]) catch {};
@@ -678,6 +767,22 @@ pub const Explorer = struct {
                 const at = self.locationOf(obj) orelse return;
                 tools.focus(at);
             },
+            // Only what the tool changes, so moving it never nudges its rotation or scale
+            .moved => |m| if (self.isActor(m.object)) {
+                const part, const value = partOf(m.world, m.tool);
+                self.setTransform(m.object, part, value);
+            },
+            .copy => |obj| {
+                const t = self.tree orelse return;
+                var arena: std.heap.ArenaAllocator = .init(gpa);
+                defer arena.deinit();
+                var lines: std.ArrayList([]const u8) = .empty;
+                for (t.nodes) |*n| if (n.object == obj) {
+                    copyLines(arena.allocator(), &lines, t, n, 0);
+                    break;
+                };
+                if (self.view) |v| v.copied(lines.items);
+            },
             .refresh => {
                 self.tree_due = 0;
                 self.classes_due = 0;
@@ -703,25 +808,10 @@ pub const Explorer = struct {
         self.details_due = 0;
     }
 
-    /// Shows the gizmo on the picked actor while Scene's open with a tool picked, moves the actor
-    /// where it's dragged, and keeps it placed where the actor is.
-    fn tickGizmo(self: *Explorer) void {
-        const g = self.gizmo orelse return;
-        const tool = self.gizmo_tool.load(.monotonic);
-        const actor = self.gizmo_actor.load(.monotonic);
-        if (tool == 0 or !self.sceneOpen() or !self.isActor(actor)) {
-            if (self.gizmo_shown) g.hide();
-            self.gizmo_shown = false;
-            return;
-        }
-        if (!self.gizmo_shown) g.show();
-        self.gizmo_shown = true;
-        // Only what the tool changes, so moving it never nudges its rotation or scale
-        if (g.moved()) |m| {
-            const part, const value = partOf(m, tool);
-            self.setTransform(actor, part, value);
-        }
-        g.place(matrixOf(self.transformOf(actor) orelse return));
+    /// Where the picked actor is, for the gizmo, which hands back where it's dragged.
+    fn tickGizmo(self: *Explorer, view: W.World.View) void {
+        if (!self.isActor(self.selected)) return;
+        view.placed(self.selected, matrixOf(self.transformOf(self.selected) orelse return));
     }
 
     /// Only actors have the functions it's read and moved with, not levels.
@@ -970,7 +1060,51 @@ pub const Explorer = struct {
         }
     };
 
-    fn readDetails(self: *Explorer, a: std.mem.Allocator, obj: usize) Details {
+    /// What World shows of it: its transform, properties by class, components and functions.
+    fn readDetails(self: *Explorer, a: std.mem.Allocator, obj: usize) W.World.Details {
+        const d = self.readOwn(a, obj);
+        if (d.gone) return .{ .id = obj, .gone = true };
+        var out: W.World.Details = .{
+            .id = obj,
+            .name = d.name,
+            .type = d.class_name,
+            .path = d.path,
+            .hideable = d.hidden != null and self.found.set_hidden != null,
+            .hidden = d.hidden orelse false,
+            .rotation_help = "Pitch, yaw and roll, in degrees",
+        };
+        if (d.transform) |tr| {
+            out.has_transform = true;
+            out.position = vec(tr[0]);
+            out.rotation = vec(tr[1]);
+            out.scale = vec(tr[2]);
+        }
+        if (d.actor) out.links = self.linksOf(a, obj);
+        const sections = a.alloc(W.World.Section, d.sections.len) catch return out;
+        for (sections, d.sections, 0..) |*o, sec, i| o.* = .{ .title = sec.name, .class = sec.name, .first = sec.first, .count = sec.count, .open = i == 0, .key = sec.class };
+        const fields = a.alloc(W.World.Field, d.props.len) catch return out;
+        for (fields, d.props) |*o, *p| o.* = fieldOf(p);
+        const functions = a.alloc(W.World.Function, d.functions.len) catch return out;
+        for (functions, d.functions) |*o, f| o.* = .{ .key = f.function, .name = f.name, .class = f.class, .params = f.params, .is_static = f.static };
+        out.sections = sections;
+        out.fields = fields;
+        out.functions = functions;
+        return out;
+    }
+
+    /// An actor's components, from the last tree.
+    fn linksOf(self: *Explorer, a: std.mem.Allocator, actor: usize) []const W.World.Link {
+        const t = self.tree orelse return &.{};
+        for (t.nodes) |n| if (n.object == actor) {
+            const comps = t.comps[n.comp_start..][0..n.comp_count];
+            const out = a.alloc(W.World.Link, comps.len) catch return &.{};
+            for (out, comps) |*o, c| o.* = .{ .id = c.object, .name = c.name, .type = c.class };
+            return out;
+        };
+        return &.{};
+    }
+
+    fn readOwn(self: *Explorer, a: std.mem.Allocator, obj: usize) Details {
         if (!self.alive(obj)) return .{ .object = obj, .gone = true };
         var buf: [512]u8 = undefined;
         const class = self.ue.classOf(obj) orelse return .{ .object = obj, .gone = true };
@@ -998,7 +1132,7 @@ pub const Explorer = struct {
             r.fields(c, obj, 0);
             const count: u32 = @intCast(r.props.items.len - first);
             if (count == 0) continue;
-            sections.append(a, .{ .name = a.dupe(u8, self.ue.nameOf(c, &buf) orelse "?") catch "?", .first = first, .count = count }) catch break;
+            sections.append(a, .{ .name = a.dupe(u8, self.ue.nameOf(c, &buf) orelse "?") catch "?", .class = c, .first = first, .count = count }) catch break;
         }
         d.sections = sections.items;
         d.props = r.props.items;
@@ -1231,370 +1365,9 @@ pub const Explorer = struct {
 
     // The Workbench's thread
 
-    /// Any thread.
-    fn sceneOpen(self: *const Explorer) bool {
-        return if (self.scene_panel) |p| p.isOpen() else false;
-    }
-
-    // The Workbench's thread
-
-    fn drawScene(self: *Explorer) void {
-        const jumped = self.found_instance.swap(0, .acq_rel);
-        if (jumped != 0) {
-            self.picked = jumped;
-            self.picked_node = jumped;
-            if (self.gizmo) |g| g.show();
-        }
-        self.gizmo_actor.store(self.picked_node, .monotonic);
-        if (self.split.first("tree")) |part| {
-            defer part.end();
-            self.drawTree();
-        }
-        if (self.split.second("inspector")) |part| {
-            defer part.end();
-            self.drawInspector();
-        }
-    }
-
-    fn drawTree(self: *Explorer) void {
-        ui.setNextItemWidth(220);
-        _ = ui.inputTextHint("##filter", "Filter by name or class", &self.filter);
-        const reading = self.tree.read() orelse {
-            ui.sameLine();
-            ui.textDisabled("Asking Unreal...", .{});
-            return;
-        };
-        defer reading.end();
-        const tree = reading.value;
-        ui.sameLine();
-        ui.textDisabled("{d} actors{s}", .{ tree.nodes.len, if (tree.cut) ", and more" else "" });
-
-        const text = std.mem.trim(u8, std.mem.sliceTo(&self.filter, 0), " \t");
-        if (ui.child("nodes", .{ 0, 0 }, .{})) |list| {
-            defer list.end();
-            if (text.len == 0) {
-                var at = tree.first_root;
-                while (at >= 0) : (at = tree.nodes[@intCast(at)].next) self.drawNode(tree, @intCast(at));
-            } else self.drawMatches(tree, text);
-            self.treeCommands(tree);
-        }
-    }
-
-    fn drawNode(self: *Explorer, tree: *const Tree, i: usize) void {
-        const n = &tree.nodes[i];
-        const label = if (n.level) ui.format("{s}###{x}", .{ n.name, n.object }) else ui.format("{s}  {s}###{x}", .{ n.name, n.class, n.object });
-        const node = ui.pickNode(label, .{
-            .picked = n.object == self.picked_node,
-            .leaf = n.first_child < 0,
-            .open_at_first = n.level,
-            .dim = n.hidden,
-        });
-        if (node.clicked) self.pick(n.object, n.object);
-        defer node.end();
-        if (!node.open) return;
-        var at = n.first_child;
-        while (at >= 0) : (at = tree.nodes[@intCast(at)].next) self.drawNode(tree, @intCast(at));
-    }
-
-    /// A flat list of what matches, with each one's parent.
-    fn drawMatches(self: *Explorer, tree: *const Tree, text: []const u8) void {
-        var shown: usize = 0;
-        for (tree.nodes) |*n| {
-            if (n.level) continue;
-            if (std.ascii.findIgnoreCase(n.name, text) == null and std.ascii.findIgnoreCase(n.class, text) == null) continue;
-            if (shown == max_matches) {
-                ui.textDisabled("And more. Type more of the name to narrow it down.", .{});
-                break;
-            }
-            shown += 1;
-            const parent = if (n.parent >= 0) tree.nodes[@intCast(n.parent)].name else "";
-            if (ui.selectable(ui.format("{s}  {s}  {s}###{x}", .{ n.name, n.class, parent, n.object }), n.object == self.picked_node)) self.pick(n.object, n.object);
-        }
-        if (shown == 0) ui.textDisabled("Nothing's called that.", .{});
-    }
-
-    fn pick(self: *Explorer, obj: usize, node: usize) void {
-        self.picked = obj;
-        self.picked_node = node;
-        self.picked_function = 0;
-        self.actions.push(.{ .select = obj });
-        // In front again, even over posing's
-        if (self.gizmo) |g| g.show();
-    }
-
-    fn treeCommands(self: *Explorer, tree: *const Tree) void {
-        var menu = ui.commands("scene", .{});
-        defer menu.end();
-        const node = self.nodeOf(tree, self.picked_node);
-        const actor = if (node) |n| !n.level else false;
-        if (menu.item(.{ .label = "Orbit the camera round it", .enabled = actor and self.tools != null, .default = true, .tooltip = "The free camera takes over and orbits where it is" })) self.actions.push(.{ .focus = self.picked_node });
-        if (menu.item(.{ .label = "Hide or show", .enabled = actor and self.found.set_hidden != null, .tooltip = "Its SetActorHiddenInGame" })) {
-            self.actions.push(.{ .set_hidden = .{ .object = self.picked_node, .on = !(node.?.hidden) } });
-        }
-        if (menu.item(.{ .label = "Copy", .chord = ui.copy_chord, .enabled = node != null, .tooltip = "It and everything under it, one a line: its name, class, whether it's hidden, and its components" })) {
-            if (node) |n| self.copyNode(tree, n);
-        }
-        if (menu.item(.{ .label = "Show class", .enabled = actor, .tooltip = "Its class, in Classes" })) {
-            if (self.details.read()) |d| {
-                defer d.end();
-                if (d.value.object == self.picked_node) self.showClass(d.value.class);
-            }
-        }
-        menu.separator();
-        if (menu.item(.{ .label = "Refresh", .tooltip = "Asks Unreal again now" })) self.actions.push(.refresh);
-    }
-
-    fn nodeOf(_: *const Explorer, tree: *const Tree, obj: usize) ?*const Node {
-        if (obj == 0) return null;
-        for (tree.nodes) |*n| if (n.object == obj) return n;
-        return null;
-    }
-
-    fn copyNode(self: *Explorer, tree: *const Tree, top: *const Node) void {
-        var clip: ui.Clip = .{};
-        self.copyLines(&clip, tree, top, 0);
-        clip.copy();
-    }
-
-    fn copyLines(self: *Explorer, clip: *ui.Clip, tree: *const Tree, n: *const Node, depth: u32) void {
-        if (depth > 64) return;
-        var comps: [2048]u8 = undefined;
-        var w: std.Io.Writer = .fixed(&comps);
-        for (tree.comps[n.comp_start..][0..n.comp_count], 0..) |c, i| {
-            if (i > 0) w.writeAll(", ") catch break;
-            w.writeAll(c.class) catch break;
-        }
-        clip.line("{s}{s}\t{s}\t{s}\t{s}", .{ indentOf(depth), n.name, n.class, if (n.hidden) "hidden" else "shown", w.buffered() });
-        var at = n.first_child;
-        while (at >= 0) : (at = tree.nodes[@intCast(at)].next) self.copyLines(clip, tree, &tree.nodes[@intCast(at)], depth + 1);
-    }
-
-    fn drawInspector(self: *Explorer) void {
-        if (self.picked == 0) return ui.textDisabled("Pick something in the tree to see what's on it.", .{});
-        const reading = self.details.read() orelse return ui.textDisabled("Asking Unreal...", .{});
-        defer reading.end();
-        const d = reading.value;
-        if (d.object != self.picked) return ui.textDisabled("Asking Unreal...", .{});
-        if (d.gone) return ui.textDisabled("It's gone. The game's destroyed it since.", .{});
-
-        ui.text("{s}", .{d.name});
-        ui.sameLine();
-        ui.textDisabled("{s}", .{d.class_name});
-        if (ui.isItemHovered()) ui.tooltip("{s}", .{d.path});
-        if (d.hidden) |hidden| {
-            var on = hidden;
-            if (ui.checkbox("Hidden in game", &on)) self.actions.push(.{ .set_hidden = .{ .object = d.object, .on = on } });
-        }
-        if (self.picked != self.picked_node and self.picked_node != 0) {
-            if (ui.selectable("Back to the actor", false)) self.pick(self.picked_node, self.picked_node);
-        }
-        if (d.transform) |tr| if (ui.collapsingHeader("Transform", true)) {
-            self.dragTransform(d, "Location", .location, tr[0], 1);
-            self.dragTransform(d, "Rotation", .rotation, tr[1], 0.5);
-            self.dragTransform(d, "Scale", .scale, tr[2], 0.01);
-            ui.setNextItemWidth(120);
-            if (ui.combo("##gizmo", &self.gizmo_choice, &gizmo_tools)) {
-                self.gizmo_tool.store(@intCast(self.gizmo_choice), .monotonic);
-                if (self.gizmo) |g| if (self.gizmo_choice != 0) {
-                    g.setTool(switch (self.gizmo_choice) {
-                        1 => .move,
-                        2 => .rotate,
-                        else => .scale,
-                    });
-                    g.show();
-                };
-            }
-            ui.tooltip("Handles on it in the game. Open the overlay to drag them", .{});
-            ui.sameLine();
-            if (ui.checkbox("World axes", &self.gizmo_world)) if (self.gizmo) |g| g.setWorldAxes(self.gizmo_world);
-            ui.tooltip("Along the world's axes rather than its own", .{});
-        };
-        self.drawComponents(d);
-        for (d.sections, 0..) |s, i| {
-            const scope = ui.id(@as(i32, @intCast(i)));
-            defer scope.end();
-            if (!ui.collapsingHeader(ui.format("{s}###section", .{s.name}), i == 0)) continue;
-            self.drawProps(d, d.props[s.first..][0..s.count]);
-        }
-        if (d.functions.len > 0 and ui.collapsingHeader(ui.format("Functions ({d})###functions", .{d.functions.len}), false)) self.drawFunctions(d.functions);
-        self.inspectorCommands(d);
-    }
-
-    fn dragTransform(self: *Explorer, d: *const Details, label: [:0]const u8, part: TransformPart, value: [3]f64, speed: f32) void {
-        const key = std.hash.Wyhash.hash(d.object, label);
-        const held = self.held_key == key;
-        var v: [3]f32 = undefined;
-        for (&v, 0..) |*o, i| o.* = @floatCast(if (held) self.held_floats[i] else value[i]);
-        ui.setNextItemWidth(ui.fill);
-        const changed = ui.raw("ImGui_DragFloat3Ex")(ui.str(label), @ptrCast(&v), speed, 0, 0, ui.str("%.3f"), 0);
-        if (ui.isItemActive()) {
-            self.held_key = key;
-            for (self.held_floats[0..3], v) |*o, x| o.* = x;
-        } else if (held) self.held_key = 0;
-        if (part == .rotation and ui.isItemHovered()) ui.tooltip("Pitch, yaw and roll, in degrees", .{});
-        if (changed) self.actions.push(.{ .set_transform = .{ .object = d.object, .part = part, .value = .{ v[0], v[1], v[2] } } });
-    }
-
-    fn drawComponents(self: *Explorer, d: *const Details) void {
-        if (!d.actor) return;
-        const reading = self.tree.read() orelse return;
-        defer reading.end();
-        const tree = reading.value;
-        const node = self.nodeOf(tree, d.object) orelse return;
-        if (node.comp_count == 0) return;
-        if (!ui.collapsingHeader(ui.format("Components ({d})###components", .{node.comp_count}), true)) return;
-        for (tree.comps[node.comp_start..][0..node.comp_count]) |c| {
-            if (ui.selectable(ui.format("{s}  {s}###{x}", .{ c.name, c.class, c.object }), c.object == self.picked)) {
-                self.picked = c.object;
-                self.picked_function = 0;
-                self.actions.push(.{ .select = c.object });
-            }
-        }
-    }
-
-    fn drawProps(self: *Explorer, d: *const Details, props: []const Prop) void {
-        const table = ui.table("props", 2, .{ .borders = true, .resizable = true, .sizing = .stretch_prop }) orelse return;
-        defer table.end();
-        ui.tableColumnWith("Property", .{ .stretch = true, .width = 2 });
-        ui.tableColumnWith("Value", .{ .stretch = true, .width = 3 });
-        for (props, 0..) |*p, i| {
-            const scope = ui.id(@as(i32, @intCast(i)));
-            defer scope.end();
-            ui.tableNextRow();
-            _ = ui.tableNextColumn();
-            ui.text("{s}{s}", .{ indentOf(p.depth), p.name });
-            if (ui.isItemHovered()) ui.tooltip("{s}, at +0x{x}", .{ p.type, p.at -% d.object });
-            _ = ui.tableNextColumn();
-            ui.setNextItemWidth(ui.fill);
-            self.drawValue(d, p);
-        }
-    }
-
-    fn drawValue(self: *Explorer, d: *const Details, p: *const Prop) void {
-        const key = std.hash.Wyhash.hash(p.at, p.name);
-        const held = self.held_key == key;
-        switch (p.value) {
-            .none => ui.textDisabled("{s}", .{if (p.label.len > 0) p.label else p.type}),
-            .flag => |b| {
-                var v = b;
-                if (ui.checkbox("##v", &v)) self.actions.push(.{ .set_bit = .{ .object = d.object, .at = p.at, .mask = p.mask, .on = v } });
-            },
-            .integer => |n| {
-                if (p.kind == .enumeration and p.label.len > 0) {
-                    ui.textDisabled("{s}", .{p.label});
-                    ui.sameLine();
-                    ui.setNextItemWidth(ui.fill);
-                }
-                var v: i64 = if (held) self.held_integer else n;
-                const changed = ui.inputNumber("##v", &v, .{});
-                if (ui.isItemActive()) {
-                    self.held_key = key;
-                    self.held_integer = v;
-                } else if (held) self.held_key = 0;
-                if (changed) self.setBytes(d, p, std.mem.asBytes(&v)[0..@min(p.size, 8)]);
-            },
-            .number => |x| {
-                if (p.kind == .f32) {
-                    var v: f32 = if (held) @floatCast(self.held_number) else @floatCast(x);
-                    const changed = ui.drag("##v", &v, 0.01);
-                    self.hold(key, v);
-                    if (changed) self.setBytes(d, p, std.mem.asBytes(&v));
-                } else {
-                    var v: f64 = if (held) self.held_number else x;
-                    const changed = ui.inputNumber("##v", &v, .{});
-                    self.hold(key, v);
-                    if (changed) self.setBytes(d, p, std.mem.asBytes(&v));
-                }
-            },
-            .floats => |f| {
-                var v: [4]f32 = undefined;
-                for (&v, 0..) |*o, i| o.* = @floatCast(if (held) self.held_floats[i] else f.v[i]);
-                const changed = switch (f.n) {
-                    2 => ui.raw("ImGui_DragFloat2Ex")(ui.str("##v"), @ptrCast(&v), 0.01, 0, 0, ui.str("%.3f"), 0),
-                    3 => ui.raw("ImGui_DragFloat3Ex")(ui.str("##v"), @ptrCast(&v), 0.01, 0, 0, ui.str("%.3f"), 0),
-                    else => ui.raw("ImGui_DragFloat4Ex")(ui.str("##v"), @ptrCast(&v), 0.01, 0, 0, ui.str("%.3f"), 0),
-                };
-                if (ui.isItemActive()) {
-                    self.held_key = key;
-                    for (&self.held_floats, v) |*o, x| o.* = x;
-                } else if (held) self.held_key = 0;
-                if (changed) {
-                    var bytes: [32]u8 = undefined;
-                    if (f.elem == 8) {
-                        var dv: [4]f64 = undefined;
-                        for (&dv, v) |*o, x| o.* = x;
-                        @memcpy(bytes[0 .. f.n * 8], std.mem.sliceAsBytes(dv[0..f.n]));
-                        self.setBytes(d, p, bytes[0 .. f.n * 8]);
-                    } else self.setBytes(d, p, std.mem.sliceAsBytes(v[0..f.n]));
-                }
-            },
-            .text => |s| ui.textDisabled("{s}", .{s}),
-            .object => |target| {
-                if (target == 0) {
-                    ui.textDisabled("None", .{});
-                } else if (ui.selectable(ui.format("{s}###obj", .{p.label}), false)) {
-                    self.picked = target;
-                    self.picked_function = 0;
-                    self.actions.push(.{ .select = target });
-                }
-                if (target != 0 and ui.isItemHovered()) ui.tooltip("Look at it", .{});
-            },
-        }
-    }
-
-    fn hold(self: *Explorer, key: u64, v: anytype) void {
-        if (ui.isItemActive()) {
-            self.held_key = key;
-            self.held_number = v;
-        } else if (self.held_key == key) self.held_key = 0;
-    }
-
-    fn setBytes(self: *Explorer, d: *const Details, p: *const Prop, bytes: []const u8) void {
-        var a: Action = .{ .set_bytes = .{ .object = d.object, .at = p.at, .bytes = undefined, .len = @intCast(@min(bytes.len, 32)) } };
-        @memcpy(a.set_bytes.bytes[0..a.set_bytes.len], bytes[0..a.set_bytes.len]);
-        self.actions.push(a);
-    }
-
-    fn drawFunctions(self: *Explorer, functions: []const Func) void {
-        const table = ui.table("functions", 3, .{ .borders = true, .resizable = true, .sizing = .stretch_prop }) orelse return;
-        defer table.end();
-        ui.tableColumnWith("Function", .{ .stretch = true, .width = 3 });
-        ui.tableColumnWith("Params", .{ .stretch = true, .width = 1 });
-        ui.tableColumnWith("Class", .{ .stretch = true, .width = 2 });
-        for (functions) |f| {
-            ui.tableNextRow();
-            _ = ui.tableNextColumn();
-            if (ui.selectable(ui.format("{s}{s}###{x}", .{ f.name, if (f.static) " (static)" else "", f.function }), f.function == self.picked_function)) self.picked_function = f.function;
-            _ = ui.tableNextColumn();
-            if (f.params == 0) ui.textDisabled("none", .{}) else ui.textDisabled("{d} bytes", .{f.params});
-            _ = ui.tableNextColumn();
-            ui.textDisabled("{s}", .{f.class});
-        }
-    }
-
-    fn inspectorCommands(self: *Explorer, d: *const Details) void {
-        var menu = ui.commands("inspector", .{});
-        defer menu.end();
-        const callable = for (d.functions) |f| {
-            if (f.function == self.picked_function) break f.params == 0;
-        } else false;
-        if (menu.item(.{ .label = "Call", .enabled = callable, .default = true, .tooltip = "Calls the picked function on it. Only ones that take nothing" })) {
-            self.actions.push(.{ .call = .{ .object = d.object, .function = self.picked_function } });
-        }
-        if (menu.item(.{ .label = "Show class", .tooltip = "Its class, in Classes" })) self.showClass(d.class);
-        if (menu.item(.{ .label = "Orbit the camera round it", .enabled = self.tools != null, .tooltip = "Works for actors and scene components" })) self.actions.push(.{ .focus = d.object });
-        if (menu.item(.{ .label = "Copy path", .tooltip = "Its full path, like /Game/Maps/Town.Town:PersistentLevel.Chest_3" })) ui.setClipboard(ui.format("{s}", .{d.path}));
-        menu.separator();
-        if (menu.item(.{ .label = "Refresh", .tooltip = "Asks Unreal again now" })) self.actions.push(.refresh);
-    }
-
-    fn showClass(self: *Explorer, class: usize) void {
-        self.picked_class = class;
-        self.actions.push(.{ .select_class = class });
-        if (self.classes_panel) |p| p.focus();
-    }
-
     fn drawClasses(self: *Explorer) void {
+        const wanted = self.class_wanted.swap(0, .acq_rel);
+        if (wanted != 0) self.picked_class = wanted;
         if (self.class_split.first("list")) |part| {
             defer part.end();
             self.drawClassList();
@@ -1731,7 +1504,6 @@ pub const Explorer = struct {
         const any = self.picked_class != 0;
         if (menu.item(.{ .label = "Look at one", .enabled = any, .default = true, .tooltip = "Finds a live one of it, or of what comes from it, in World" })) {
             self.actions.push(.{ .find_instance = self.picked_class });
-            if (self.scene_panel) |p| p.focus();
         }
         // `list` is what the caller's reading, since reading it again here would wait on itself
         if (menu.item(.{ .label = "Copy name", .chord = ui.copy_chord, .enabled = any })) {
@@ -1753,6 +1525,49 @@ fn matrixOf(t: [3][3]f64) Mat4 {
 
 fn vec(v: [3]f64) Vec3 {
     return .{ .x = @floatCast(v[0]), .y = @floatCast(v[1]), .z = @floatCast(v[2]) };
+}
+
+/// A property as World shows it, keyed by where it is.
+fn fieldOf(p: *const Prop) W.World.Field {
+    var f: W.World.Field = .{ .name = p.name, .type = p.type, .depth = p.depth, .label = p.label, .key = p.at, .bytes = p.size, .bit = p.mask };
+    switch (p.value) {
+        .flag => |b| {
+            f.value = .{ .kind = .flag, .flag = b };
+            f.editable = true;
+        },
+        .integer => |n| {
+            f.value = .{ .kind = .integer, .integer = n };
+            f.editable = true;
+        },
+        .number => |x| {
+            f.value = .{ .kind = .number, .number = x };
+            f.bytes = if (p.kind == .f32) 4 else 8;
+            f.editable = true;
+        },
+        .floats => |fl| {
+            f.value = .{ .kind = .floats, .floats = fl.v, .count = fl.n };
+            f.bytes = fl.elem;
+            f.editable = true;
+        },
+        .text => |t| f.value = .{ .kind = .text, .text = t },
+        .object => |o| f.value = .{ .kind = .object, .object = o },
+        .none => {},
+    }
+    return f;
+}
+
+/// It and what's under it, one a line: its name, class, whether it's hidden, and its components.
+fn copyLines(a: std.mem.Allocator, lines: *std.ArrayList([]const u8), tree: Tree, n: *const Node, depth: u32) void {
+    if (depth > 64) return;
+    var comps: std.Io.Writer.Allocating = .init(a);
+    for (tree.comps[n.comp_start..][0..n.comp_count], 0..) |c, i| {
+        if (i > 0) comps.writer.writeAll(", ") catch break;
+        comps.writer.writeAll(c.class) catch break;
+    }
+    const line = std.fmt.allocPrint(a, "{s}{s}\t{s}\t{s}\t{s}", .{ indentOf(depth), n.name, n.class, if (n.hidden) "hidden" else "shown", comps.written() }) catch return;
+    lines.append(a, line) catch return;
+    var at = n.first_child;
+    while (at >= 0) : (at = tree.nodes[@intCast(at)].next) copyLines(a, lines, tree, &tree.nodes[@intCast(at)], depth + 1);
 }
 
 /// The part of a world matrix the gizmo's `tool` changes, as Unreal sets it.

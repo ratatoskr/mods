@@ -218,7 +218,7 @@ pub const Plugin = struct {
         if (Hdr.find(ue, &self.loop, &missing)) |h| {
             self.hdr = h;
         } else |err| log.info("Can't ask the game about HDR, since this Unreal's missing {s}: {t}", .{ missing, err });
-        if (self.explorer.start(ue, world, &self.loop, self.camera.tools)) {
+        if (self.explorer.start(self.ctx, ue, world, &self.loop, self.camera.tools)) {
             self.explorer_on = true;
         } else |err| log.warn("Nothing of Unreal's in the Workbench: {t}", .{err});
         try self.loop.start(pe, .{ .context = self, .func = tick });
