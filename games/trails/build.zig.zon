@@ -3,8 +3,8 @@
     .version = "0.0.0",
     .dependencies = .{
         .wraith = .{
-            .url = "git+https://github.com/ratatoskr/wraith#296fbe536dd045a980a1e71611a7efbaff8c8ed3",
-            .hash = "wraith-0.0.0-sZo_9wltcADCT_1QGlDXop67mY3RAEs0220NyirQaB30",
+            .url = "git+https://github.com/ratatoskr/wraith#15e1b2eb8bc3173df153964aba37c7e5cf46b744",
+            .hash = "wraith-0.0.0-sZo_9wltcAB9f2CWuQAUqQhUEn6NxctIDWGC9Ow5sXw7",
         },
     },
     .minimum_zig_version = "0.18.0-dev.1385+f20d3fbca",
