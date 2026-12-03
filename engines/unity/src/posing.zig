@@ -352,12 +352,15 @@ pub const Posing = struct {
     pub fn run(self: *Posing) void {
         const active = self.service.active();
         if (!active) return;
+        // Only the nearest are looked at, so Unity's asked only for those
+        const eye = self.eyeAt();
+        const limit = self.mesh_limit.load(.monotonic);
         var found: std.ArrayList(scene_.Found) = .empty;
         defer found.deinit(gpa);
-        const answer = self.scene.objectsOfType(gpa, "UnityEngine.SkinnedMeshRenderer", &found) catch 0;
+        const answer = self.scene.nearestOfType(gpa, "UnityEngine.SkinnedMeshRenderer", limit, eye, &found) catch 0;
         var plain: std.ArrayList(scene_.Found) = .empty;
         defer plain.deinit(gpa);
-        const plain_answer = self.scene.objectsOfType(gpa, "UnityEngine.MeshRenderer", &plain) catch 0;
+        const plain_answer = self.scene.nearestOfType(gpa, "UnityEngine.MeshRenderer", limit, eye, &plain) catch 0;
         if (answer != self.picked or plain_answer != self.picked_plain) {
             self.picked = answer;
             self.picked_plain = plain_answer;
@@ -381,6 +384,15 @@ pub const Posing = struct {
         self.written_shapes.clearRetainingCapacity();
     }
 
+    /// Where the camera that's looking is.
+    fn eyeAt(self: *Posing) Vec3 {
+        const e = self.engine;
+        var at: Vec3 = .{};
+        const seen = if (self.eye_camera) |c| c.target() else engine_.some(e.main_camera());
+        if (seen) |cam| if (engine_.some(e.transform(cam))) |t| e.get_position(t, &at);
+        return at;
+    }
+
     /// The characters nearest the camera and what they hold. Ones in a slot keep it.
     fn pick(self: *Posing, found: []scene_.Found, plain: []scene_.Found) void {
         var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -388,9 +400,7 @@ pub const Posing = struct {
         const a = arena.allocator();
 
         const e = self.engine;
-        var eye: Vec3 = .{};
-        const seen = if (self.eye_camera) |c| c.target() else engine_.some(e.main_camera());
-        if (seen) |cam| if (engine_.some(e.transform(cam))) |t| e.get_position(t, &eye);
+        const eye = self.eyeAt();
         const ByDistance = struct {
             fn lessThan(at: Vec3, x: scene_.Found, y: scene_.Found) bool {
                 return x.position.distance(at) < y.position.distance(at);
@@ -887,41 +897,47 @@ const Held = struct { mesh: usize, bone: Handle };
 /// only goes with what shares its root.
 fn groupMeshes(a: std.mem.Allocator, p: *Posing, meshes: []const Mesh) ![]Group {
     const n = meshes.len;
+    // Which meshes have each bone, and each root, in order, so what's below is lookups, not scans
+    var bone_owners: Owners = .empty;
+    var root_owners: Owners = .empty;
+    for (meshes, 0..) |*m, i| {
+        for (m.bones) |b| try addOwner(a, &bone_owners, b, i);
+        try addOwner(a, &root_owners, m.root, i);
+    }
     const held = try a.alloc(?Held, n);
     for (meshes, held, 0..) |*m, *h, j| {
         h.* = null;
         const up = try p.above(a, m.transform);
         // A bone of another's, like a rigid part, is part of that
-        const own_bone = for (meshes, 0..) |*other, i| {
-            if (i != j and !other.plain and std.mem.indexOfScalar(Handle, other.bones, up[0]) != null) break true;
+        const own_bone = for (ownersOf(&bone_owners, up[0])) |i| {
+            if (i != j and !meshes[i].plain) break true;
         } else false;
         if (own_bone) continue;
-        find: for (up[1..]) |node| for (meshes, 0..) |*other, i| {
-            if (i == j or other.root == m.root) continue;
-            if (std.mem.indexOfScalar(Handle, other.bones, node) == null) continue;
+        find: for (up[1..]) |node| for (ownersOf(&bone_owners, node)) |i| {
+            if (i == j or meshes[i].root == m.root) continue;
             h.* = .{ .mesh = i, .bone = node };
             break :find;
         };
     }
-    const sets = try a.alloc(std.AutoHashMapUnmanaged(Handle, void), n);
     const ups = try a.alloc([]Handle, n);
-    for (meshes, sets, ups) |*m, *set, *up| {
-        set.* = .empty;
-        for (m.bones) |b| try set.put(a, b, {});
-        try set.put(a, m.root, {});
-        up.* = try p.above(a, m.root);
-    }
+    for (meshes, ups) |*m, *up| up.* = try p.above(a, m.root);
     const group_of = try a.alloc(usize, n);
     for (group_of, 0..) |*g, i| g.* = i;
-    for (0..n) |j| for (0..n) |i| {
-        if (i == j) continue;
-        if (held[j] != null and meshes[i].root != meshes[j].root) continue;
-        if ((meshes[j].plain and held[j] == null) or (meshes[i].plain and held[i] == null)) continue;
-        const under = for (ups[j]) |node| {
-            if (sets[i].contains(node)) break true;
-        } else false;
-        if (under) unite(group_of, i, j);
-    };
+    // Which meshes' bones or root each one's root is on or under
+    const under_of = try a.alloc(bool, n);
+    for (0..n) |j| {
+        @memset(under_of, false);
+        for (ups[j]) |node| {
+            for (ownersOf(&bone_owners, node)) |i| under_of[i] = true;
+            for (ownersOf(&root_owners, node)) |i| under_of[i] = true;
+        }
+        for (0..n) |i| {
+            if (i == j or !under_of[i]) continue;
+            if (held[j] != null and meshes[i].root != meshes[j].root) continue;
+            if ((meshes[j].plain and held[j] == null) or (meshes[i].plain and held[i] == null)) continue;
+            unite(group_of, i, j);
+        }
+    }
 
     const Building = struct { root: ?*const Mesh = null, biggest: ?*const Mesh = null, distance: f32 = std.math.floatMax(f32), meshes: std.ArrayList(*const Mesh) = .empty, held: ?Held = null };
     const building = try a.alloc(Building, n);
@@ -933,10 +949,13 @@ fn groupMeshes(a: std.mem.Allocator, p: *Posing, meshes: []const Mesh) ![]Group 
         try g.meshes.append(a, m);
         if (g.biggest == null or m.bones.len > g.biggest.?.bones.len) g.biggest = m;
         // Under a different root, like hair's under the body's
-        const under = for (meshes, 0..) |*other, i| {
-            if (i == j or groupOf(group_of, i) != groupOf(group_of, j) or other.root == m.root) continue;
-            if (std.mem.indexOfScalar(Handle, ups[j][1..], other.root) != null) break true;
-        } else false;
+        const under = find: {
+            for (ups[j][1..]) |node| for (ownersOf(&root_owners, node)) |i| {
+                if (i == j or groupOf(group_of, i) != groupOf(group_of, j) or meshes[i].root == m.root) continue;
+                break :find true;
+            };
+            break :find false;
+        };
         if (!under and (g.root == null or m.bones.len > g.root.?.bones.len)) g.root = m;
     }
     var out: std.ArrayList(Group) = .empty;
@@ -956,6 +975,21 @@ fn groupMeshes(a: std.mem.Allocator, p: *Posing, meshes: []const Mesh) ![]Group 
     }
     return out.items;
 }
+/// Meshes by a node of theirs, in order.
+const Owners = std.AutoHashMapUnmanaged(Handle, std.ArrayList(usize));
+
+fn addOwner(a: std.mem.Allocator, owners: *Owners, node: Handle, mesh: usize) !void {
+    const got = try owners.getOrPut(a, node);
+    if (!got.found_existing) got.value_ptr.* = .empty;
+    // A bone listed twice in one mesh counts once
+    if (got.value_ptr.getLastOrNull() == mesh) return;
+    try got.value_ptr.append(a, mesh);
+}
+
+fn ownersOf(owners: *const Owners, node: Handle) []const usize {
+    return if (owners.getPtr(node)) |l| l.items else &.{};
+}
+
 /// Union-find over meshes, which group they're in.
 fn groupOf(group_of: []usize, i: usize) usize {
     var at = i;

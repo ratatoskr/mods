@@ -23,6 +23,11 @@ const max_objects = 4096;
 
 /// For the Timings window
 var zone_ask: sdk.timing.Zone = .init("Scene: asking Unity");
+// Where asking's time goes, each a refresh's total
+var zone_find: sdk.timing.Zone = .init("Scene: finding objects");
+var zone_where: sdk.timing.Zone = .init("Scene: transforms and positions");
+var zone_hold: sdk.timing.Zone = .init("Scene: holding");
+var zone_names: sdk.timing.Zone = .init("Scene: names");
 
 pub const Name = struct {
     buf: [48]u8 = undefined,
@@ -64,6 +69,13 @@ const Calls = struct {
     };
 };
 
+/// Time since `t`, moving it on.
+fn lap(t: *u64) u64 {
+    const now = sdk.timing.now();
+    defer t.* = now;
+    return now -| t.*;
+}
+
 fn has(list: []const []u8, name: []const u8) bool {
     for (list) |n| if (std.mem.eql(u8, n, name)) return true;
     return false;
@@ -79,7 +91,16 @@ const Cached = struct {
     /// Counts Unity's answers
     answer: u32 = 0,
     asked: sdk.atomic.Value(u32) = .init(0),
+    /// Only the nearest this many to `near` are held and handed out, 0 for all. Holding thousands a
+    /// second is what's slow. `near` under the scene's lock
+    nearest: sdk.atomic.Value(u32) = .init(0),
+    near: Vec3 = .{},
+    /// When someone last wanted every one, which outweighs `nearest`. 0 for never
+    all_asked: sdk.atomic.Value(u32) = .init(0),
 };
+
+/// One that may be kept, before it's held.
+const Spot = struct { object: Handle, position: Vec3, distance: f32 = 0 };
 
 pub const Scene = struct {
     ctx: *sdk.Context = undefined,
@@ -104,6 +125,7 @@ pub const Scene = struct {
     /// Blocks while the game's runtime looks, so not on the render thread.
     pub fn init(ctx: *sdk.Context, engine: *const Engine, managed: W.Managed, missing: *[]const u8) !Scene {
         sdk.timing.list(&zone_ask);
+        inline for (.{ &zone_find, &zone_where, &zone_hold, &zone_names }) |z| sdk.timing.list(z);
         return .{
             .ctx = ctx,
             .managed = managed,
@@ -141,6 +163,24 @@ pub const Scene = struct {
     /// Main thread from Unity 7, whose checks are engine calls. Gives which answer, 0 for none yet.
     pub fn objectsOfType(self: *Scene, a: std.mem.Allocator, class: []const u8, out: *std.ArrayList(Found)) !u32 {
         const c = try self.cached(class);
+        c.all_asked.store(@max(self.frame.load(.monotonic), 1), .monotonic);
+        return self.answerOf(c, a, out);
+    }
+
+    /// `objectsOfType`, but from Unity's next answer only the `limit` nearest `at`, so the rest aren't held.
+    /// Every one still comes while anyone else asks for them all.
+    pub fn nearestOfType(self: *Scene, a: std.mem.Allocator, class: []const u8, limit: u32, at: Vec3, out: *std.ArrayList(Found)) !u32 {
+        const c = try self.cached(class);
+        {
+            self.lock.lock();
+            defer self.lock.unlock();
+            c.near = at;
+        }
+        c.nearest.store(limit, .monotonic);
+        return self.answerOf(c, a, out);
+    }
+
+    fn answerOf(self: *Scene, c: *Cached, a: std.mem.Allocator, out: *std.ArrayList(Found)) !u32 {
         c.asked.store(self.frame.load(.monotonic), .monotonic);
         self.lock.lockShared();
         defer self.lock.unlockShared();
@@ -231,6 +271,7 @@ pub const Scene = struct {
         const z = zone_ask.begin();
         defer z.end();
         var found: std.ArrayList(Found) = .empty;
+        var t = sdk.timing.now();
         // On the stack, where the garbage collector sees it, and what's in it through it
         const list = self.finder.objects(c.type_arg, false);
         defer list.deinit();
@@ -238,17 +279,38 @@ pub const Scene = struct {
         defer objects.deinit(gpa);
         list.read(gpa, &objects, max_objects) catch {};
         found.ensureTotalCapacity(gpa, objects.items.len) catch {};
+        var spent: [3]u64 = @splat(0);
+        zone_find.record(lap(&t));
+        defer for ([_]*sdk.timing.Zone{ &zone_where, &zone_hold, &zone_names }, spent) |zone, ns| zone.record(ns);
+        // Where each is first, so only the nearest are held when that's all that's wanted
+        var spots: std.ArrayList(Spot) = .empty;
+        defer spots.deinit(gpa);
+        spots.ensureTotalCapacity(gpa, objects.items.len) catch {};
         for (objects.items) |object| {
             const transform = self.engine.transform(object);
             if (transform == .none) continue;
             var position: Vec3 = .{};
             self.engine.get_position(transform, &position);
+            spots.append(gpa, .{ .object = object, .position = position }) catch break;
+        }
+        const keep = self.keptOf(c, f, spots.items);
+        spent[0] += lap(&t);
+        for (keep) |spot| {
+            const object = spot.object;
+            const position = spot.position;
+            // Again, since one fetched a while ago may have been collected; the component's safe in `list`
+            const transform = self.engine.transform(object);
+            if (transform == .none) continue;
+            spent[0] += lap(&t);
             // Held before anything else can make garbage and set the collector off
             const holds: [2]u32 = .{ engine_.hold(self.managed, object), engine_.hold(self.managed, transform) };
+            spent[1] += lap(&t);
+            const name = self.nameOf(transform);
+            spent[2] += lap(&t);
             found.append(gpa, .{
                 .object = object,
                 .transform = transform,
-                .name = self.nameOf(transform),
+                .name = name,
                 .position = position,
                 .holds = holds,
             }) catch {
@@ -267,6 +329,25 @@ pub const Scene = struct {
         found.deinit(gpa);
         // Names of what's gone, now and then
         if (self.names.count() > 4 * max_objects) self.names.clearRetainingCapacity();
+    }
+
+    /// The nearest `c.nearest` of `spots`, or all of them while someone wants every one.
+    fn keptOf(self: *Scene, c: *Cached, f: u32, spots: []Spot) []Spot {
+        const limit = c.nearest.load(.monotonic);
+        const all = c.all_asked.load(.monotonic);
+        if (limit == 0 or spots.len <= limit or (all != 0 and f -% all <= idle_frames)) return spots;
+        const at = blk: {
+            self.lock.lockShared();
+            defer self.lock.unlockShared();
+            break :blk c.near;
+        };
+        for (spots) |*s| s.distance = s.position.distance(at);
+        std.mem.sort(Spot, spots, {}, struct {
+            fn nearer(_: void, x: Spot, y: Spot) bool {
+                return x.distance < y.distance;
+            }
+        }.nearer);
+        return spots[0..limit];
     }
 
     fn release(self: *Scene, found: []const Found) void {
