@@ -1,6 +1,6 @@
 .{
     .name = .unreal,
-    .version = "0.0.0",
+    .version = "0.0.28",
     .dependencies = .{
         .wraith = .{
             .url = "git+https://github.com/ratatoskr/wraith#2a4c4dba68e721df40139be9646baf8b9aa430cf",
