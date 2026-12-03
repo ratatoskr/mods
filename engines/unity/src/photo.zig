@@ -271,8 +271,9 @@ pub const Photo = struct {
     /// Its parts of the scene window, kept while they're in its slots
     lens_part: sdk.slots.ScenePart = .{ .info = .{ .id = "lens", .kind = "camera", .title = "Lens", .presentation = .foldout, .open = true, .order = 300 } },
     look_info: sdk.slots.ScenePart = .{ .info = .{ .id = "look", .kind = "camera", .title = "Look", .presentation = .foldout, .open = true, .order = 400 } },
-    clean_part: sdk.slots.ScenePart = .{ .info = .{ .id = "clean_shot", .order = 450 } },
     contributions: std.ArrayList(W.Contribution) = .empty,
+    /// Its part of Wraith's clean shot
+    clean_shot: ?W.Display.CleanShot = null,
     /// Look, among `contributions`, for taking out if its volume can't be made
     look_part: ?W.Contribution = null,
     /// Over `contributions` and `look_part`, since the main thread can take Look out as it stops
@@ -313,7 +314,10 @@ pub const Photo = struct {
         if (self.hasLens()) _ = self.contribute("scene.inspector", &self.lens_part, drawLens);
         // Without one there's no Look section
         if (self.hasLook()) self.look_part = self.contribute("scene.inspector", &self.look_info, drawLook);
-        if (self.calls.canvases()) _ = self.contribute("scene.toolbar", &self.clean_part, drawClean);
+        if (self.calls.canvases()) self.clean_shot = sdk.display.addCleanShot(self, onClean) catch |err| blk: {
+            log.debug("No clean shot: {t}", .{err});
+            break :blk null;
+        };
     }
 
     /// The first pipeline whose volume class is there and has any of the items.
@@ -417,6 +421,8 @@ pub const Photo = struct {
         self.parts_lock.lock();
         defer self.parts_lock.unlock();
         self.look_part = null;
+        if (self.clean_shot) |c| c.remove();
+        self.clean_shot = null;
         for (self.contributions.items) |c| c.remove();
         self.contributions.deinit(gpa);
         self.contributions = .empty;
@@ -855,15 +861,11 @@ pub const Photo = struct {
         ui.textDisabled("Ticked ones go over the game's. Ctrl-click a slider to type.", .{});
     }
 
-    fn drawClean(self: *Photo, _: W.Slot.Target) void {
+    /// Wraith's clean shot went on or off. Render thread.
+    fn onClean(self: *Photo, on: bool) void {
         self.lock.lock();
         defer self.lock.unlock();
-        const on = self.want.clean;
-        const lit: ui.StyleColors = if (on) ui.withStyleColor(.button, .button_active) else ui.withColor(.button, @as(u32, 0));
-        defer lit.end();
-        // Lucide's eye-off and eye, from Wraith's icon font
-        if (ui.iconButton(if (on) "\u{e0bb}##clean_shot" else "\u{e0ba}##clean_shot", "")) self.want.clean = !on;
-        ui.tooltip("{s} the game's UI, for a clean shot", .{if (on) "Show" else "Hide"});
+        self.want.clean = on;
     }
 };
 

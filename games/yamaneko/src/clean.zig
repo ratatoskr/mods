@@ -5,7 +5,6 @@
 const std = @import("std");
 const sdk = @import("wraith_sdk");
 const W = sdk.api.wraith;
-const ui = sdk.ui;
 
 pub fn Clean(comptime G: type) type {
     return struct {
@@ -18,24 +17,22 @@ pub fn Clean(comptime G: type) type {
         /// The HUD's layer of effects
         const hud_layer = 6;
 
-        /// Any thread: the toolbar sets it, the game's thread reads it
+        /// Any thread: Wraith's clean shot sets it, the game's thread reads it
         on: std.atomic.Value(bool) = .init(false),
-        part: sdk.slots.ScenePart = .{ .info = .{ .id = "clean_shot", .order = 450 } },
-        button: ?W.Contribution = null,
+        clean_shot: ?W.Display.CleanShot = null,
         effects: EffectsHook = undefined,
         hud: HudHook = undefined,
 
         pub fn start(self: *Self) !void {
             if (has_hud_draw) self.hud = try sdk.hooks.createFnWith(G.Game.Fns.drawHud, try G.Game.addresses.drawHud(), onHud, self, .{ .enabled = true });
             if (has_effects) self.effects = try sdk.hooks.createFnWith(G.Effects.Fns.draw, try G.Effects.addresses.draw(), onEffects, self, .{ .enabled = true });
-            // An older Wraith has no slots, so there's just no button
-            self.button = sdk.slots.addScenePart("scene.toolbar", &self.part, self, drawButton) catch null;
+            self.clean_shot = try sdk.display.addCleanShot(self, onClean);
         }
 
-        /// Takes its button out of the scene window. The game eases its HUD back in.
+        /// Leaves clean shot. The game eases its HUD back in.
         pub fn stop(self: *Self) void {
-            if (self.button) |b| b.remove();
-            self.button = null;
+            if (self.clean_shot) |c| c.remove();
+            self.clean_shot = null;
             self.on.store(false, .release);
         }
 
@@ -57,13 +54,9 @@ pub fn Clean(comptime G: type) type {
             return hook.original()(game, a, field);
         }
 
-        fn drawButton(self: *Self, _: W.Slot.Target) void {
-            const on = self.on.load(.acquire);
-            const lit: ui.StyleColors = if (on) ui.withStyleColor(.button, .button_active) else ui.withColor(.button, @as(u32, 0));
-            defer lit.end();
-            // Lucide's eye-off and eye, from Wraith's icon font
-            if (ui.iconButton(if (on) "\u{e0bb}##clean_shot" else "\u{e0ba}##clean_shot", "")) self.on.store(!on, .release);
-            ui.tooltip("{s} the game's HUD, for a clean shot", .{if (on) "Show" else "Hide"});
+        /// Wraith's clean shot went on or off. Render thread.
+        fn onClean(self: *Self, on: bool) void {
+            self.on.store(on, .release);
         }
     };
 }
