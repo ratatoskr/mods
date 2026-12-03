@@ -5,7 +5,8 @@ const std = @import("std");
 const sdk = @import("wraith_sdk");
 
 const engine_ = @import("engine.zig");
-const Library = @import("library.zig").Library;
+const library_ = @import("library.zig");
+const Library = library_.Library;
 
 const W = sdk.api.wraith;
 const R = W.Resources;
@@ -184,7 +185,8 @@ pub const Loads = struct {
 
     fn report(self: *Loads, kind: R.Kind, ids: []const R.Id, type_name: []const u8, outcome: R.Outcome) void {
         const f = self.feed orelse return;
-        f.report(.{ .kind = kind, .ids = ids, .type = type_name, .outcome = outcome });
+        const previews: R.Previews = if (kind == .asset) library_.previewsOf(type_name, true) else .{};
+        f.report(.{ .kind = kind, .ids = ids, .type = type_name, .outcome = outcome, .previews = previews });
         if (kind == .bundle and outcome == .loaded) if (self.library) |l| l.changed();
     }
 

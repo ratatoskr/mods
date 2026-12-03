@@ -22,6 +22,7 @@ const Posing = @import("posing.zig").Posing;
 const Meshes = @import("meshes.zig").Meshes;
 const Hdr = @import("hdr.zig").Hdr;
 const Explorer = @import("explorer.zig").Explorer;
+const Resources = @import("resources.zig").Resources;
 const Service = @import("service.zig").Service;
 const schema = @import("schema").Unreal;
 
@@ -54,6 +55,9 @@ pub const Plugin = struct {
     explorer: Explorer = .{},
     /// Set before ticks start, and the explorer's ready then.
     explorer_on: bool = false,
+    /// Packages and what loads, for Resources. Set before ticks start.
+    resources: Resources = .{},
+    resources_on: bool = false,
     /// The `Unreal` service, which works once ticks start.
     service: Service = .{},
 
@@ -84,6 +88,8 @@ pub const Plugin = struct {
         // Its panels go first, while ticks still run
         if (self.explorer_on) self.explorer.stop();
         self.explorer_on = false;
+        if (self.resources_on) self.resources.stop();
+        self.resources_on = false;
         // Puts the game back, on its own thread, while the hook's still in
         self.loop.farewell(self.ctx.io, .{ .context = self, .func = farewell });
         // No more ticks once it's out, and it waits for one in flight
@@ -123,6 +129,7 @@ pub const Plugin = struct {
         if (self.posing) |*p| p.tick();
         if (self.hdr) |*h| h.tick();
         if (self.explorer_on) self.explorer.tick();
+        if (self.resources_on) self.resources.tick();
     }
 
     /// The engine fills in its objects as it boots, so this waits for them.
@@ -221,6 +228,8 @@ pub const Plugin = struct {
         if (self.explorer.start(self.ctx, ue, world, &self.loop, self.camera.tools)) {
             self.explorer_on = true;
         } else |err| log.warn("Nothing of Unreal's in the Workbench: {t}", .{err});
+        self.resources.start(self.ctx, ue, &self.loop);
+        self.resources_on = true;
         try self.loop.start(pe, .{ .context = self, .func = tick });
         self.service.start(ue, &self.loop, &self.photo);
 
@@ -322,6 +331,9 @@ test {
     _ = @import("hdr.zig");
     _ = @import("photo.zig");
     _ = @import("explorer.zig");
+    _ = @import("resources.zig");
+    _ = @import("gpu.zig");
+    _ = @import("textures.zig");
     _ = @import("service.zig");
 }
 

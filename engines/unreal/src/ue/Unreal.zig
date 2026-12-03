@@ -155,7 +155,7 @@ pub fn classNameOf(self: *const Unreal, obj: usize, buf: []u8) ?[]const u8 {
 
 fn nameIs(self: *const Unreal, obj: usize, text: []const u8) bool {
     var buf: [256]u8 = undefined;
-    return std.mem.eql(u8, self.nameOf(obj, &buf) orelse return false, text);
+    return std.ascii.eqlIgnoreCase(self.nameOf(obj, &buf) orelse return false, text);
 }
 
 /// Core things the layout's worked out from.
@@ -312,7 +312,8 @@ fn fnameIs(self: *const Unreal, at: usize, text: []const u8) bool {
 
 fn fieldNameIs(self: *const Unreal, field: usize, text: []const u8) bool {
     var buf: [256]u8 = undefined;
-    return std.mem.eql(u8, self.fieldName(field, &buf) orelse return false, text);
+    // FNames ignore case, and a game can keep either
+    return std.ascii.eqlIgnoreCase(self.fieldName(field, &buf) orelse return false, text);
 }
 
 pub fn fieldNamed(self: *const Unreal, strct: usize, name: []const u8) ?usize {
@@ -442,7 +443,7 @@ pub fn findIn(self: *const Unreal, package: []const u8, names: []const []const u
         if (self.outerOf(obj) != pkg) continue;
         const name = self.nameOf(obj, &buf) orelse continue;
         for (names, out) |want, *o| {
-            if (o.* == 0 and std.mem.eql(u8, name, want)) o.* = obj;
+            if (o.* == 0 and std.ascii.eqlIgnoreCase(name, want)) o.* = obj;
         }
     }
 }

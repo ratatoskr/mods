@@ -282,6 +282,7 @@ pub const Library = struct {
             .name = try a.dupe(u8, if (asset.address.len > 0) asset.address else std.fs.path.basenamePosix(asset.id)),
             .kind = .asset,
             .type = try a.dupe(u8, asset.type),
+            .previews = previewsOf(asset.type, false),
         };
         return out;
     }
@@ -506,6 +507,7 @@ pub const Library = struct {
                 .name = std.fs.path.basenamePosix(name),
                 .kind = kind,
                 .type = typeByExtension(name),
+                .previews = if (kind == .asset) previewsOf(typeByExtension(name), false) else .{},
             });
         }
     }
@@ -528,6 +530,7 @@ pub const Library = struct {
                 .kind = .asset,
                 .type = self.classOf(h),
                 .size = size,
+                .previews = previewsOf(self.classOf(h), false),
             });
         }
         std.mem.doNotOptimizeAway(found.at);
@@ -810,6 +813,21 @@ fn vulkanFormat(format: i64) u32 {
 fn addRef(object: *anyopaque) void {
     const vtable: *const [3]*const fn (*anyopaque) callconv(.winapi) u32 = @ptrCast(@alignCast(@as(*const *const anyopaque, @ptrCast(@alignCast(object))).*));
     _ = vtable[1](object);
+}
+
+/// What a Unity type can be shown as; `unsure` counts one that doesn't say, like an unloaded request's.
+pub fn previewsOf(type_name: []const u8, unsure: bool) R.Previews {
+    if (unsure and (type_name.len == 0 or std.mem.eql(u8, type_name, "Object"))) return .{ .texture = true };
+    if (std.mem.indexOf(u8, type_name, "Texture") != null) return .{ .texture = true };
+    const short = type_name[if (std.mem.lastIndexOfScalar(u8, type_name, '.')) |dot| dot + 1 else 0..];
+    for ([_][]const u8{ "Sprite", "Image", "RawImage", "Material" }) |n| if (std.mem.eql(u8, short, n)) return .{ .texture = true };
+    return .{};
+}
+
+test "previews by type" {
+    try std.testing.expect(previewsOf("UnityEngine.UI.Image", false).texture and previewsOf("Sprite", false).texture);
+    try std.testing.expect(previewsOf("Texture2D", false).texture and !previewsOf("GameObject", false).texture);
+    try std.testing.expect(previewsOf("", true).texture and !previewsOf("", false).texture);
 }
 
 /// What an asset path's extension says it is, as Unity imports it.
