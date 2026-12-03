@@ -9,7 +9,7 @@ const out = join(root, "release");
 const unreleased = "0.0.0";
 const listFile = join(out, "releases.json");
 const publishedFile = join(out, "published.json");
-const hub = (process.env.HUB_URL ?? "https://hub.wraith.io").replace(/\/+$/, "");
+const hub = (process.env.HUB_URL ?? "https://wraith.io").replace(/\/+$/, "");
 
 const packers = {
     zig(plugin) {

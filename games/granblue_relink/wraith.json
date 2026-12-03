@@ -1,8 +1,8 @@
 {
-  "$schema": "https://hub.wraith.io/schema/v1/wraith.json",
+  "$schema": "https://wraith.io/schema/v1/wraith.json",
   "id": "granblue_relink",
   "kind": "plugin",
-  "version": "0.0.19",
+  "version": "0.0.20",
   "apiVersion": 1,
   "provider": "native",
   "title": "Granblue Relink",

@@ -1,10 +1,10 @@
 # Mods
 
-Mods for [Wraith](https://wraith.io) in any language it runs: TypeScript, JavaScript, Lua, C#, C++, Rust, Zig and C. Both plugins and projects are supported. Everything here is published on the [Wraith Hub](https://hub.wraith.io).
+Mods for [Wraith](https://wraith.io) in any language it runs: TypeScript, JavaScript, Lua, C#, C++, Rust, Zig and C. Both plugins and projects are supported. Everything here is published on the [Wraith Hub](https://wraith.io).
 
 ## Want to download?
 
-Get the Wraith app from [wraith.io](https://wraith.io). It installs Wraith, finds your games, and installs mods from the [Hub](https://hub.wraith.io). New to it? [Start here](https://docs.wraith.io/play/).
+Get the Wraith app from [wraith.io](https://wraith.io). It installs Wraith, finds your games, and installs mods from the [Hub](https://wraith.io). New to it? [Start here](https://wraith.io/docs/play/).
 
 ## Adding one
 
