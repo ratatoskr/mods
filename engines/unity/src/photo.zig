@@ -349,14 +349,14 @@ pub const Photo = struct {
 
     /// What it found, and what's missing, so a game where something doesn't show can be looked into.
     fn say(self: *const Photo) void {
-        if (!self.ortho.has() or !self.size.has()) log.debug("Photo Mode has no orthographic, since this Unity's camera has no {s}", .{if (!self.ortho.has()) "orthographic" else "orthographicSize"});
-        if (!self.near.has()) log.debug("Photo Mode has no near clip, since this Unity's camera has no nearClipPlane", .{});
+        if (!self.ortho.has() or !self.size.has()) log.debug("Studio has no orthographic, since this Unity's camera has no {s}", .{if (!self.ortho.has()) "orthographic" else "orthographicSize"});
+        if (!self.near.has()) log.debug("Studio has no near clip, since this Unity's camera has no nearClipPlane", .{});
         if (self.calls.volumes()) if (self.pipeline) |p| {
             var count: usize = 0;
             for (self.found) |f| count += @intFromBool(f);
             log.debug("Look goes through {s}, with {d} of {d} settings", .{ p.name, count, items.len });
-        } else self.sayRendering() else log.warn("Photo Mode has no look. This Unity can't add components to the scene.", .{});
-        if (!self.calls.canvases()) log.debug("Photo Mode has no clean shot, since this Unity can't turn its canvases off", .{});
+        } else self.sayRendering() else log.warn("Studio has no look. This Unity can't add components to the scene.", .{});
+        if (!self.calls.canvases()) log.debug("Studio has no clean shot, since this Unity can't turn its canvases off", .{});
     }
 
     /// Which of the game's assemblies look like they draw, for working out what it uses instead.
@@ -375,7 +375,7 @@ pub const Photo = struct {
             if (list.items.len > 0) list.appendSlice(gpa, ", ") catch break;
             list.appendSlice(gpa, image) catch break;
         }
-        log.warn("Photo Mode has no look. It has no URP, HDRP or Post-Processing v2. Its drawing assemblies: {s}", .{if (list.items.len > 0) list.items else "none"});
+        log.warn("Studio has no look. It has no URP, HDRP or Post-Processing v2. Its drawing assemblies: {s}", .{if (list.items.len > 0) list.items else "none"});
     }
 
     fn hasOrtho(self: *const Photo) bool {
@@ -393,7 +393,7 @@ pub const Photo = struct {
     fn contribute(self: *Photo, slot: []const u8, part: *sdk.slots.ScenePart, comptime draw: fn (*Photo, W.Slot.Target) void) ?W.Contribution {
         // An older Wraith has no slots, so there's just nothing to show
         const c = sdk.slots.addScenePart(slot, part, self, draw) catch |err| {
-            log.debug("No {s} in Photo Mode: {t}", .{ part.info.id, err });
+            log.debug("No {s} in Studio: {t}", .{ part.info.id, err });
             return null;
         };
         self.contributions.append(gpa, c) catch {

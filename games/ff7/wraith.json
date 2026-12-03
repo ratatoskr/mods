@@ -2,11 +2,11 @@
   "$schema": "https://hub.wraith.io/schema/v1/wraith.json",
   "id": "ff7",
   "kind": "plugin",
-  "version": "0.0.12",
+  "version": "0.0.13",
   "apiVersion": 1,
   "provider": "native",
   "title": "FF7 Remake and Rebirth",
-  "summary": "Game speed, pause and Photo mode's Look for Final Fantasy VII Remake Intergrade and Rebirth, through the games' own settings.",
+  "summary": "Game speed, pause and Studio's Look for Final Fantasy VII Remake Intergrade and Rebirth, through the games' own settings.",
   "author": "Asgard",
   "descriptionFile": "README.md",
   "depends": [

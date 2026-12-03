@@ -211,13 +211,13 @@ pub const Photo = struct {
         };
         var found: usize = 0;
         for (self.off.fields) |f| found += @intFromBool(f != null);
-        if (!self.off.look()) log.warn("Photo Mode has no look. {s}", .{noLook(&self.off)});
-        log.debug("Photo Mode has {s}lens, {d} of {d} look settings, and {s}clean shot", .{ if (self.off.lens()) "" else "no ", if (self.off.look()) found else 0, items.len, if (self.off.clean()) "" else "no " });
+        if (!self.off.look()) log.warn("Studio has no look. {s}", .{noLook(&self.off)});
+        log.debug("Studio has {s}lens, {d} of {d} look settings, and {s}clean shot", .{ if (self.off.lens()) "" else "no ", if (self.off.look()) found else 0, items.len, if (self.off.clean()) "" else "no " });
     }
 
     fn contribute(self: *Photo, slot: []const u8, part: *sdk.slots.ScenePart, comptime draw: fn (*Photo, W.Slot.Target) void) void {
         // An older Wraith has no slots, so there's just nothing to show
-        const c = sdk.slots.addScenePart(slot, part, self, draw) catch |err| return log.debug("No {s} in Photo Mode: {t}", .{ part.info.id, err });
+        const c = sdk.slots.addScenePart(slot, part, self, draw) catch |err| return log.debug("No {s} in Studio: {t}", .{ part.info.id, err });
         self.contributions.append(gpa, c) catch c.remove();
     }
 

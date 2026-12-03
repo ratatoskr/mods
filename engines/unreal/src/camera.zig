@@ -238,7 +238,7 @@ pub const Camera = struct {
         const remove = ue.functionNamed(manager, "RemoveCameraModifier");
         var views_missing: []const u8 = "";
         const views = Views.find(ue, &views_missing) catch blk: {
-            log.debug("Photo Mode can't see through the level's cameras, since this Unreal's missing {s}", .{views_missing});
+            log.debug("Studio can't see through the level's cameras, since this Unreal's missing {s}", .{views_missing});
             break :blk null;
         };
         return .{
