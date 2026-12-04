@@ -87,6 +87,10 @@ const Skeleton = struct {
     /// All its bones, and how many posing gets, which can be fewer.
     total: u32,
     count: u32,
+    /// Each posed bone's index among all of them: the ones the mesh animates.
+    map: []u32,
+    /// Of the mesh's `RequiredBones` it was built for, 0 for all of them.
+    required: u64 = 0,
     name: []const u8,
     /// Its mesh's slot in the object array, to tell it's still there without reading it.
     slot: u32,
@@ -116,6 +120,12 @@ const Skeleton = struct {
 
 /// A mesh that copies its bones from another, by the other's object index.
 const Follower = struct { leader: u32, component: usize, slot: u32 };
+
+/// Writes a mesh's bones from somewhere else, as it's just been animated.
+pub const Clips = struct {
+    context: *anyopaque,
+    func: *const fn (*anyopaque, component: usize, bones: @import("ue/Bones.zig").Array) void,
+};
 
 /// A mesh being held, and what to put back.
 const Held = struct {
@@ -180,6 +190,8 @@ pub const Posing = struct {
     /// Counts `tick`s, for telling what wasn't posed lately.
     ticks: u32 = 0,
     was_active: bool = false,
+    /// Puts the Studio's clip into a mesh's bones before they're read.
+    clips: ?Clips = null,
     was_paused: bool = false,
     release_in: u8 = 0,
     active: bool = false,
@@ -284,6 +296,7 @@ pub const Posing = struct {
     fn pose(self: *Posing, component: usize) void {
         const mesh = self.meshes.get(component) orelse return;
         const bones = self.meshes.bones.justAnimated(component) orelse return;
+        if (self.clips) |c| c.func(c.context, component, bones);
         const sk = self.skeletonOf(component, bones.count) orelse return;
         self.poseFrom(component, sk, .{ .animated = bones.data }, mesh.to_world);
         if (sk.shapes.len > 0 and self.skeletons.getPtr(component) != null) self.poseShapes(component, sk);
@@ -303,9 +316,9 @@ pub const Posing = struct {
         for (input, stales, sk.wrote, 0..) |*m, *stale, wrote, i| {
             // Only bones posing's written lately can have its writes in
             const written = std.mem.indexOfNone(u64, &wrote, &.{0}) != null;
-            stale.* = written and std.mem.indexOfScalar(u64, &wrote, self.mark(source, i)) != null;
+            stale.* = written and std.mem.indexOfScalar(u64, &wrote, self.mark(source, sk.map[i])) != null;
             if (stale.*) m.* = sk.base[i] else {
-                m.* = self.read(source, i);
+                m.* = self.read(source, sk.map[i]);
                 sk.base[i] = m.*;
             }
         }
@@ -330,8 +343,8 @@ pub const Posing = struct {
         for (matrices, input, stales, sk.wrote, 0..) |m, in, stale, *wrote, i| {
             const changed = !m.approxEql(in, 1e-6);
             // A stale bone has an old edit in, which may be gone now
-            if (changed or stale) self.write(source, i, m);
-            wrote[sk.ring] = if (changed) self.mark(source, i) else 0;
+            if (changed or stale) self.write(source, sk.map[i], m);
+            wrote[sk.ring] = if (changed) self.mark(source, sk.map[i]) else 0;
             sk.edited = sk.edited or changed;
         }
     }
@@ -537,7 +550,7 @@ pub const Posing = struct {
             sk.edited = false;
             const bones = self.meshes.bones.drawn(kv.key_ptr.*) orelse continue;
             if (bones.count != sk.total) continue;
-            for (sk.base[0..sk.count], 0..) |m, i| layout.write(bones.data + i * layout.size(), m);
+            for (sk.base[0..sk.count], sk.map) |m, i| layout.write(bones.data + i * layout.size(), m);
         }
         self.unshapeAll();
         self.unplace(true);
@@ -546,12 +559,14 @@ pub const Posing = struct {
 
     /// Its skeleton, built afresh if its bone count's changed.
     fn skeletonOf(self: *Posing, component: usize, count: u32) ?*Skeleton {
+        const required = self.meshes.bones.requiredOf(component, count);
+        const hash = if (required) |r| std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(r)) else 0;
         const entry = self.skeletons.getOrPut(gpa, component) catch return null;
         if (entry.found_existing) {
-            if (entry.value_ptr.total == count) return entry.value_ptr;
+            if (entry.value_ptr.total == count and entry.value_ptr.required == hash) return entry.value_ptr;
             entry.value_ptr.arena.deinit();
         }
-        entry.value_ptr.* = self.build(component) catch {
+        entry.value_ptr.* = self.build(component, required, hash) catch {
             self.skeletons.removeByPtr(entry.key_ptr);
             return null;
         };
@@ -581,11 +596,14 @@ pub const Posing = struct {
         const name = try a.dupe(u8, self.ue.nameOfLive(if (owner != 0 and owner != parent_owner) owner else component, &buf) orelse "?");
         const bones = try a.alloc(sdk.scene.Bone, 1);
         bones[0] = .{ .name = name, .parent = -1 };
+        const map = try a.alloc(u32, 1);
+        map[0] = 0;
         const wrote = try a.alloc([wrote_kept]u64, 1);
         wrote[0] = @splat(0);
         return .{
             .total = 1,
             .count = 1,
+            .map = map,
             .name = name,
             .slot = self.ue.objects.slotOf(component),
             .bones = bones,
@@ -596,26 +614,41 @@ pub const Posing = struct {
         };
     }
 
-    /// Bone names and parents, from the component, and what it's called after its actor.
-    fn build(self: *Posing, component: usize) !Skeleton {
+    /// Bone names and parents, from the component, and what it's called after its actor. Just
+    /// `required`'s bones, if it has a list, since the rest keep whatever they last had.
+    fn build(self: *Posing, component: usize, required: ?[]const u16, hash: u64) !Skeleton {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         errdefer arena.deinit();
         const a = arena.allocator();
         const total = self.meshes.numBones(component) orelse return error.NoBones;
         if (total == 0) return error.NoBones;
-        const n: u32 = total;
-        const fnames = try a.alloc(FName, n);
-        const bones = try a.alloc(sdk.scene.Bone, n);
-        var buf: [256]u8 = undefined;
-        // Parents come before children, so the first ones are a whole skeleton
-        for (0..n) |i| {
+        const fnames = try a.alloc(FName, total);
+        const parents = try a.alloc(i32, total);
+        // Parents come before children
+        for (0..total) |i| {
             fnames[i] = self.boneName(component, @intCast(i));
-            const text = self.ue.nameText(.{ .index = fnames[i].index, .number = 0 }, &buf) orelse "?";
             const parent_name = self.parentBone(component, fnames[i]);
-            const parent: i32 = for (fnames[0..i], 0..) |f, j| {
+            parents[i] = for (fnames[0..i], 0..) |f, j| {
                 if (f.index == parent_name.index and f.number == parent_name.number) break @intCast(j);
             } else -1;
-            bones[i] = .{ .name = try a.dupe(u8, text), .parent = parent };
+        }
+        const map = try a.alloc(u32, if (required) |r| r.len else total);
+        if (required) |r| {
+            for (map, r) |*m, k| m.* = k;
+        } else for (map, 0..) |*m, k| m.* = @intCast(k);
+        const n: u32 = @intCast(map.len);
+        // Where each of all the bones is among the posed ones
+        const posed = try a.alloc(i32, total);
+        @memset(posed, -1);
+        for (map, 0..) |k, i| posed[k] = @intCast(i);
+        const bones = try a.alloc(sdk.scene.Bone, n);
+        var buf: [256]u8 = undefined;
+        for (map, bones) |k, *b| {
+            const text = self.ue.nameText(.{ .index = fnames[k].index, .number = 0 }, &buf) orelse "?";
+            // The nearest posed one up, in case a parent's left out
+            var p = parents[k];
+            while (p >= 0 and posed[@intCast(p)] < 0) p = parents[@intCast(p)];
+            b.* = .{ .name = try a.dupe(u8, text), .parent = if (p >= 0) posed[@intCast(p)] else -1 };
         }
         const outer = self.ue.mem.live(usize, component + self.ue.outerAt());
         const owner = if (outer != 0) outer else component;
@@ -639,6 +672,8 @@ pub const Posing = struct {
         return .{
             .total = total,
             .count = n,
+            .map = map,
+            .required = hash,
             .name = try a.dupe(u8, self.ue.nameOfLive(owner, &buf) orelse "?"),
             .slot = self.ue.objects.slotOf(component),
             .bones = bones,

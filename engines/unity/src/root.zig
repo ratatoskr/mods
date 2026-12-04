@@ -257,6 +257,7 @@ test {
     _ = @import("explorer.zig");
     _ = @import("loop.zig");
     _ = @import("posing.zig");
+    _ = @import("animation.zig");
     _ = @import("photo.zig");
     _ = @import("speed.zig");
     _ = @import("viewport.zig");

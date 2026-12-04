@@ -3,6 +3,7 @@
 //! watching the nearest animated meshes: the two arrays of the bone count, then which of them is
 //! drawn, then whether the game flips them after an anim instance's post-evaluate or before it, as
 //! 4.18 does. Some meshes only ever have the one array, even in games that double them.
+//! Also where `RequiredBones` is, the bones it animates, since the rest keep whatever they last had.
 
 const std = @import("std");
 const sdk = @import("wraith_sdk");
@@ -112,8 +113,15 @@ pub const Bones = struct {
     /// `USkinnedMeshComponent`'s own fields, between its parent's size and its own.
     from: usize,
     to: usize,
+    /// `USkeletalMeshComponent`'s own fields, where `RequiredBones` is.
+    skeletal_from: usize = 0,
+    skeletal_to: usize = 0,
     /// Where the two arrays are.
     arrays: ?usize = null,
+    /// `RequiredBones`, a sorted `TArray<u16>`, once found.
+    required: ?usize = null,
+    /// Meshes looked through for it, till it gives up.
+    required_tries: u32 = 0,
     /// `CurrentReadComponentTransforms`, with the editable index just before it.
     read_index: ?usize = null,
     /// No mesh's had a second array, so there's only the one.
@@ -147,7 +155,8 @@ pub const Bones = struct {
     /// nearest animated meshes, given how many bones the first has. They're all live, so they're
     /// read plainly, and so's the one it's watching once its slot says it's still there.
     pub fn learn(self: *Bones, nearest: []const usize, first_count: ?u32) void {
-        if (self.ready() or nearest.len == 0) return;
+        if (nearest.len == 0) return;
+        if (self.ready()) return self.learnRequired(nearest);
         const arrays = self.arrays orelse {
             self.arrays = self.findArrays(nearest[0], first_count orelse return);
             return;
@@ -226,6 +235,44 @@ pub const Bones = struct {
         return .{ .data = h[which].data, .count = count };
     }
 
+    /// Looks for `RequiredBones` in a few meshes, once the bones are found.
+    fn learnRequired(self: *Bones, nearest: []const usize) void {
+        if (self.required != null or self.required_tries >= max_required_tries) return;
+        const c = nearest[self.required_tries % nearest.len];
+        self.required_tries += 1;
+        const bones = self.drawn(c) orelse return;
+        var buf: [max_total]u16 = undefined;
+        var o = std.mem.alignForward(usize, self.skeletal_from, @alignOf(TArray));
+        while (o + @sizeOf(TArray) <= self.skeletal_to) : (o += @alignOf(TArray)) {
+            const a = self.ue.mem.live(TArray, c + o);
+            // Fewer than all, so it's not just any count of the bones
+            if (a.num <= 1 or a.num >= bones.count) continue;
+            // Only a guess, so read with checks
+            if (a.num > max_total or a.max < a.num or a.data == 0) continue;
+            const list = buf[0..@intCast(a.num)];
+            if (!self.ue.mem.bytes(a.data, std.mem.sliceAsBytes(list)) or !isRequiredList(list, bones.count)) continue;
+            self.required = o;
+            log.info("Posing skips bones meshes don't animate, as +0x{x} lists", .{o});
+            return;
+        }
+        if (self.required_tries == max_required_tries) log.info("Can't find which bones meshes animate, so posing shows them all", .{});
+    }
+
+    /// Still looking for `RequiredBones`.
+    pub fn learningRequired(self: *const Bones) bool {
+        return self.required == null and self.required_tries < max_required_tries;
+    }
+
+    /// The bones a mesh animates, by index, or null to take them all. Game thread, as it's animated,
+    /// when the engine's just used the list, so it's read plainly.
+    pub fn requiredOf(self: *const Bones, component: usize, count: u32) ?[]const u16 {
+        const at = self.required orelse return null;
+        const a = self.ue.mem.live(TArray, component + at);
+        if (a.num <= 0 or a.num > count or a.max < a.num or a.data == 0) return null;
+        const list = @as([*]const u16, @ptrFromInt(a.data))[0..@intCast(a.num)];
+        return if (isRequiredList(list, count)) list else null;
+    }
+
     /// Has a second array as full as its first. On a live mesh.
     fn doubled(self: *const Bones, component: usize) bool {
         const arrays = self.arrays orelse return false;
@@ -254,6 +301,15 @@ pub const Bones = struct {
         return null;
     }
 };
+
+/// Meshes looked through for `RequiredBones` before giving up.
+const max_required_tries = 64;
+
+fn isRequiredList(list: []const u16, count: u32) bool {
+    if (list.len == 0 or list[0] != 0) return false;
+    for (list[1..], list[0 .. list.len - 1]) |v, prev| if (v <= prev) return false;
+    return list[list.len - 1] < count;
+}
 
 fn countIs(a: TArray, n: u32, or_empty: bool) bool {
     if (or_empty and a.num == 0) return true;
@@ -285,6 +341,13 @@ test "the buffer indexes are the pair that swaps" {
         p.add(v);
     }
     try testing.expectEqual(10, p.pick().?);
+}
+
+test "a required list is sorted from 0 and under the count" {
+    try testing.expect(isRequiredList(&.{ 0, 1, 2, 7 }, 8));
+    try testing.expect(!isRequiredList(&.{ 1, 2 }, 8));
+    try testing.expect(!isRequiredList(&.{ 0, 2, 2 }, 8));
+    try testing.expect(!isRequiredList(&.{ 0, 9 }, 8));
 }
 
 test "bone counts in a TArray's header" {

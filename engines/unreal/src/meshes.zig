@@ -50,6 +50,8 @@ pub const Offsets = struct {
     to_world: Unreal.Call,
     /// `SkeletalMeshComponent`, the kind it poses.
     skeletal: usize,
+    /// `LeaderPoseComponent`, `MasterPoseComponent` before 5.1: a weak pointer, its object index first.
+    leader: ?usize = null,
 };
 
 /// Told about each mesh as it's animated, on the game thread.
@@ -79,6 +81,9 @@ pub const Meshes = struct {
     /// Where the nearest are every frame, rather than now and then, while something needs it.
     precise: bool = false,
     listener: ?Listener = null,
+    /// Hidden meshes playing the Studio's clips: never picked or posed, just handed to their own listener.
+    puppets: std.AutoHashMapUnmanaged(usize, void) = .empty,
+    puppet_listener: ?Listener = null,
     native_hook: ?sdk.hooks.FnHook(PostEvaluateFn) = null,
 
     pub fn find(ue: *const Unreal, loop: *Loop, camera: *const Camera, missing: *[]const u8) !Meshes {
@@ -111,12 +116,15 @@ pub const Meshes = struct {
                 .num_bones = try ue.callOf(skinned, "GetNumBones", &.{"ReturnValue"}, missing),
                 .to_world = try ue.callOf(scene, "K2_GetComponentToWorld", &.{"ReturnValue"}, missing),
                 .skeletal = skeletal,
+                .leader = ue.offsetOf(skinned, "LeaderPoseComponent") orelse ue.offsetOf(skinned, "MasterPoseComponent"),
             },
             .bones = .{
                 .ue = ue,
                 .layout = .{ .doubles = ue.layout.doubles },
                 .from = @intCast(ue.structSize(mesh) orelse return error.MissingClass),
                 .to = @intCast(ue.structSize(skinned) orelse return error.MissingClass),
+                .skeletal_from = @intCast(ue.structSize(skinned) orelse return error.MissingClass),
+                .skeletal_to = @intCast(ue.structSize(skeletal) orelse return error.MissingClass),
             },
         };
     }
@@ -153,6 +161,7 @@ pub const Meshes = struct {
         self.nearest_list.deinit(gpa);
         self.candidates.deinit(gpa);
         self.live.deinit(gpa);
+        self.puppets.deinit(gpa);
     }
 
     /// Takes `limit` from the player's setting, now and as it changes. Once it's where it stays.
@@ -199,6 +208,10 @@ pub const Meshes = struct {
         const mem = self.ue.mem;
         const component = mem.live(usize, anim_instance + self.ue.outerAt());
         if (component == 0) return;
+        if (self.puppets.contains(component)) {
+            if (self.puppet_listener) |l| if (mem.live(usize, component + self.off.anim_instance) == anim_instance) l.func(l.context, component);
+            return;
+        }
         const entry = self.map.getOrPut(gpa, component) catch return;
         if (!entry.found_existing) entry.value_ptr.* = .{ .skip = !self.ue.isLive(component, self.off.skeletal) };
         const mesh = entry.value_ptr;
@@ -206,6 +219,8 @@ pub const Meshes = struct {
         if (mesh.skip) return;
         // Linked and post-process anim instances get this too, but the main one's once a frame
         if (mem.live(usize, component + self.off.anim_instance) != anim_instance) return;
+        // Draws another mesh's bones and leaves its own stale, so it's that one that's posed
+        if (self.off.leader) |at| if (mem.live(i32, component + at) >= 0 and mem.live(i32, component + at + 4) != 0) return;
         mesh.seen = self.frame;
         self.any_animated = true;
         if (mesh.located == null or self.frame - mesh.located.? >= locate_every or (self.precise and self.isNearest(component))) {
@@ -259,7 +274,7 @@ pub const Meshes = struct {
 
     pub fn lateCallback(raw: *anyopaque) void {
         const self: *Meshes = @ptrCast(@alignCast(raw));
-        if (self.bones.ready()) return;
+        if (self.bones.ready() and !self.bones.learningRequired()) return;
         // Only the ones still there, which it reads plainly. The nearest were picked a while back
         self.live.clearRetainingCapacity();
         for (self.nearest()) |c| {

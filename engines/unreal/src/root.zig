@@ -19,6 +19,7 @@ const Console = @import("console.zig").Console;
 const Camera = @import("camera.zig").Camera;
 const Photo = @import("photo.zig").Photo;
 const Posing = @import("posing.zig").Posing;
+const Animation = @import("animation.zig").Animation;
 const Meshes = @import("meshes.zig").Meshes;
 const Hdr = @import("hdr.zig").Hdr;
 const Explorer = @import("explorer.zig").Explorer;
@@ -51,6 +52,8 @@ pub const Plugin = struct {
     photo: Photo = .{},
     meshes: ?Meshes = null,
     posing: ?Posing = null,
+    /// The Studio playing the game's clips
+    animation: ?Animation = null,
     hdr: ?Hdr = null,
     explorer: Explorer = .{},
     /// Set before ticks start, and the explorer's ready then.
@@ -97,6 +100,7 @@ pub const Plugin = struct {
         self.speed.stop();
         self.camera.deinit();
         self.photo.deinit();
+        if (self.animation) |*an| an.deinit();
         if (self.posing) |*p| p.deinit();
         if (self.meshes) |*m| m.deinit();
         self.handBack();
@@ -106,6 +110,7 @@ pub const Plugin = struct {
     /// Game thread, just before the plugin goes.
     fn farewell(raw: *anyopaque) void {
         const self: *Plugin = @ptrCast(@alignCast(raw));
+        if (self.animation) |*an| an.restore();
         if (self.posing) |*p| p.restore();
         self.photo.putBack();
         self.camera.leave();
@@ -127,6 +132,7 @@ pub const Plugin = struct {
         self.photo.tick();
         if (self.meshes) |*m| m.tick();
         if (self.posing) |*p| p.tick();
+        if (self.animation) |*an| an.tick();
         if (self.hdr) |*h| h.tick();
         if (self.explorer_on) self.explorer.tick();
         if (self.resources_on) self.resources.tick();
@@ -219,6 +225,13 @@ pub const Plugin = struct {
                 if (found) |p| {
                     self.posing = p;
                     meshes.listener = .{ .context = &self.posing.?, .func = Posing.onAnimated };
+                    if (Animation.find(ue, &self.loop, meshes, &missing)) |an| {
+                        self.animation = an;
+                        if (self.animation.?.puppets) |*pp| {
+                            meshes.puppet_listener = .{ .context = pp, .func = @import("puppets.zig").Puppets.onAnimated };
+                            self.posing.?.clips = .{ .context = pp, .func = @import("puppets.zig").Puppets.apply };
+                        }
+                    } else |err| log.info("No playing the game's clips in the Studio, since this Unreal's missing {s}: {t}", .{ missing, err });
                 }
             } else |err| log.warn("No posing, since this Unreal's missing {s}: {t}", .{ missing, err });
         } else |err| log.warn("No posing, since this Unreal's missing {s}: {t}", .{ missing, err });
@@ -325,6 +338,8 @@ test {
     _ = @import("speed.zig");
     _ = @import("camera.zig");
     _ = @import("posing.zig");
+    _ = @import("animation.zig");
+    _ = @import("puppets.zig");
     _ = @import("meshes.zig");
     _ = @import("morphs.zig");
     _ = @import("ue/Bones.zig");

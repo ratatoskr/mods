@@ -29,9 +29,13 @@ const Step = fn () callconv(.c) void;
 const StepHook = sdk.hooks.FnHook(Step);
 
 /// Where it renders, and where posing goes: after animation, the game's LateUpdates and Timeline,
-/// before skinned meshes follow their bones. Newest Unity first.
+/// before cloth reads the bones, else before skinned meshes follow them. Best first.
 const render_step = "PostLateUpdate/FinishFrameRendering";
-const pose_steps = [_][]const u8{ "PostLateUpdate/UpdateAllRenderers", "PostLateUpdate/UpdateAllSkinnedMeshes" };
+const pose_steps = [_][]const u8{ "PostLateUpdate/PhysicsSkinnedClothBeginUpdate", "PostLateUpdate/UpdateAllRenderers", "PostLateUpdate/UpdateAllSkinnedMeshes" };
+/// Magica Cloth's `void AfterLateUpdate()`, which reads the bones; posing goes before it.
+const MagicaStep = fn (usize, ?*anyopaque) callconv(.c) void;
+const magica_class = "MagicaCloth.MagicaPhysicsManager";
+
 /// `static void FireOnPreCull(Camera)`, with IL2CPP's method info after
 const PreCull = fn (usize, ?*anyopaque) callconv(.c) void;
 /// `static void BeginCameraRendering(ScriptableRenderContext, Camera)`. The context is one pointer.
@@ -52,6 +56,10 @@ pub const Render = struct {
     step: ?StepHook = null,
     /// Null when posing goes with the rest, at the render step
     pose_step: ?StepHook = null,
+    /// Before Magica Cloth reads the bones, in games with it
+    magica_step: ?sdk.hooks.FnHook(MagicaStep) = null,
+    /// Main thread. Unity's frame count it last posed for, so it's once a frame.
+    posed_frame: i32 = -1,
     step_seen: sdk.atomic.Value(bool) = .init(false),
     pre_cull: ?sdk.hooks.FnHook(PreCull) = null,
     begin_camera: ?sdk.hooks.FnHook(BeginCamera) = null,
@@ -94,10 +102,12 @@ pub const Render = struct {
     pub fn stop(self: *Render) void {
         if (self.step) |h| h.destroy();
         if (self.pose_step) |h| h.destroy();
+        if (self.magica_step) |h| h.destroy();
         if (self.pre_cull) |h| h.destroy();
         if (self.begin_camera) |h| h.destroy();
         self.step = null;
         self.pose_step = null;
+        self.magica_step = null;
         self.pre_cull = null;
         self.begin_camera = null;
     }
@@ -106,15 +116,41 @@ pub const Render = struct {
         const found = try loop.find(managed, &(.{render_step} ++ pose_steps));
         self.step = try hookAt(found[0] orelse return error.NoSuchStep, finishFrame, self);
         if (self.posing == null) return;
+        self.hookMagica(managed);
         for (found[1..], pose_steps) |at, name| {
             const update = at orelse continue;
             self.pose_step = hookAt(update, poseStep, self) catch |err| {
                 log.warn("Can't hook {s}: {t}", .{ name, err });
                 continue;
             };
+            log.info("Posing goes before {s}", .{name});
             return;
         }
         log.info("Posing goes just before Unity renders, which might be too late for skinned meshes", .{});
+    }
+
+    /// Magica Cloth reads the bones earlier than Unity's own cloth.
+    fn hookMagica(self: *Render, managed: W.Managed) void {
+        const at = engine_.lookup.findMethod(managed, magica_class, "AfterLateUpdate", 0) catch return;
+        self.magica_step = sdk.hooks.createFnWith(MagicaStep, at, magicaStep, self, .{ .enabled = true }) catch |err| {
+            log.warn("Can't hook Magica Cloth, so its cloth won't follow posing: {t}", .{err});
+            return;
+        };
+        log.info("Posing goes before Magica Cloth reads the bones", .{});
+    }
+
+    fn magicaStep(self: *Render, h: sdk.hooks.FnHook(MagicaStep), this: usize, info: ?*anyopaque) void {
+        self.pose();
+        h.original()(this, info);
+    }
+
+    /// Once a frame, at whichever hook comes first.
+    fn pose(self: *Render) void {
+        const p = self.posing orelse return;
+        const frame = self.engine.frame_count();
+        if (frame == self.posed_frame) return;
+        self.posed_frame = frame;
+        p.run();
     }
 
     fn hookAt(update: usize, comptime callback: anytype, self: *Render) !StepHook {
@@ -129,7 +165,7 @@ pub const Render = struct {
     }
 
     fn poseStep(self: *Render, h: StepHook) void {
-        if (self.posing) |p| p.run();
+        self.pose();
         h.original()();
     }
 
@@ -137,7 +173,7 @@ pub const Render = struct {
         if (!self.step_seen.swap(true, .monotonic)) log.info("Unity's frames come from its player loop", .{});
         if (self.speed) |s| s.apply();
         if (self.scene) |s| s.tick();
-        if (self.pose_step == null) if (self.posing) |p| p.run();
+        if (self.pose_step == null) self.pose();
         if (self.steering()) |camera| self.rendering(camera) else self.newFrame();
         h.original()();
         // Drawn, so the pose comes off

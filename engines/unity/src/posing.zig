@@ -18,6 +18,7 @@ const Handle = engine_.Handle;
 const scene_ = @import("scene.zig");
 const Scene = scene_.Scene;
 const Name = scene_.Name;
+const Animation = @import("animation.zig").Animation;
 
 const W = sdk.api.wraith;
 const Vec3 = sdk.math.Vec3;
@@ -297,6 +298,8 @@ pub const Posing = struct {
     actor_limit: std.atomic.Value(u32) = .init(default_actors),
     mesh_limit: std.atomic.Value(u32) = .init(default_meshes),
     limit_settings: [2]?W.Setting = .{ null, null },
+    /// The Studio playing the game's clips. Null when this Unity hasn't the calls
+    animation: ?Animation = null,
     /// The camera on screen, which nearest is measured from. The main camera without one
     eye_camera: ?*const @import("camera.zig").Camera = null,
     // Main thread only from here down
@@ -318,7 +321,13 @@ pub const Posing = struct {
         const scratch = try gpa.create(Scratch);
         errdefer gpa.destroy(scratch);
         scratch.* = .{};
+        var animation_missing: []const u8 = "";
+        const animation = Animation.find(managed, &animation_missing) catch |err| blk: {
+            log.info("No playing the game's clips in the Studio, since this Unity's missing {s}: {t}", .{ animation_missing, err });
+            break :blk null;
+        };
         return .{
+            .animation = animation,
             .service = service,
             .calls = calls,
             .shape_calls = shape_calls,
@@ -342,6 +351,7 @@ pub const Posing = struct {
         self.restore();
         self.written.deinit(gpa);
         self.written_shapes.deinit(gpa);
+        if (self.animation) |*an| an.deinit();
         self.scratch.deinit();
         gpa.destroy(self.scratch);
         for (self.limit_settings) |s| if (s) |setting| setting.remove();
@@ -368,9 +378,18 @@ pub const Posing = struct {
             defer z.end();
             self.pick(found.items, plain.items);
         }
+        if (self.animation) |*an| self.animate(an);
         // Holders first, so what they hold is read where it's posed
         for (self.actors) |*a| if (a.used and a.parent == .none) self.pose(a, active);
         for (self.actors) |*a| if (a.used and a.parent != .none) self.pose(a, active);
+    }
+
+    /// The Studio's clips on the characters, before their bones are read.
+    fn animate(self: *Posing, an: *Animation) void {
+        var roots: std.ArrayList(Handle) = .empty;
+        defer roots.deinit(gpa);
+        for (self.actors) |*a| if (a.used and a.parent == .none and engine_.alive(a.key)) roots.append(gpa, a.key) catch break;
+        an.run(roots.items);
     }
 
     /// Main thread, once the frame's drawn: every pose and shape back as the game had them.
@@ -389,7 +408,10 @@ pub const Posing = struct {
         const e = self.engine;
         var at: Vec3 = .{};
         const seen = if (self.eye_camera) |c| c.target() else engine_.some(e.main_camera());
-        if (seen) |cam| if (engine_.some(e.transform(cam))) |t| e.get_position(t, &at);
+        // Can be destroyed since, like as a scene loads; Unity throws on it
+        const cam = seen orelse return at;
+        if (!engine_.alive(cam)) return at;
+        if (engine_.some(e.transform(cam))) |t| e.get_position(t, &at);
         return at;
     }
 
