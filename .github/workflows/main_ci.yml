@@ -11,7 +11,7 @@ on:
 
 # Every package builds with this. There's no build.zig.zon at the top to read it from
 env:
-  ZIG_VERSION: 0.18.0-dev.1385+f20d3fbca
+  ZIG_VERSION: 0.18.0-dev.1399+c621b773a
 
 permissions:
   contents: read
