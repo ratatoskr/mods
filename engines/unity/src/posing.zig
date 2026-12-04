@@ -157,6 +157,9 @@ const Actor = struct {
     parents: []i32 = &.{},
     names: []Name = &.{},
     node_holds: []u32 = &.{},
+    /// Each bone at rest, relative to its parent, once it's been read
+    rest: []sdk.scene.Transform = &.{},
+    rested: bool = false,
     /// What holds it, by its root, and the bone it's under
     parent: Handle = .none,
     on: Handle = .none,
@@ -172,11 +175,11 @@ const Actor = struct {
         if (a.count < boneRoom(a)) return true;
         const n = @max(64, a.count * 2);
         return grow(Handle, &a.nodes, n) and grow(i32, &a.parents, n) and grow(Name, &a.names, n) and
-            grow(u32, &a.node_holds, n);
+            grow(u32, &a.node_holds, n) and grow(sdk.scene.Transform, &a.rest, n);
     }
 
     fn boneRoom(a: *const Actor) usize {
-        return @min(a.nodes.len, a.parents.len, a.names.len, a.node_holds.len);
+        return @min(a.nodes.len, a.parents.len, a.names.len, a.node_holds.len, a.rest.len);
     }
 
     fn roomForRenderer(a: *Actor) bool {
@@ -194,6 +197,7 @@ const Actor = struct {
             .parents = a.parents,
             .names = a.names,
             .node_holds = a.node_holds,
+            .rest = a.rest,
             .renderers = a.renderers,
             .shape_names = a.shape_names,
         };
@@ -204,6 +208,7 @@ const Actor = struct {
         gpa.free(a.parents);
         gpa.free(a.names);
         gpa.free(a.node_holds);
+        gpa.free(a.rest);
         gpa.free(a.renderers);
         gpa.free(a.shape_names);
         a.* = .{};
@@ -300,6 +305,8 @@ pub const Posing = struct {
     limit_settings: [2]?W.Setting = .{ null, null },
     /// The Studio playing the game's clips. Null when this Unity hasn't the calls
     animation: ?Animation = null,
+    /// Reads bones' rest poses as characters are found. Set by `find`, as it asks the game's runtime
+    reads_rest: bool = false,
     /// The camera on screen, which nearest is measured from. The main camera without one
     eye_camera: ?*const @import("camera.zig").Camera = null,
     // Main thread only from here down
@@ -328,6 +335,7 @@ pub const Posing = struct {
         };
         return .{
             .animation = animation,
+            .reads_rest = true,
             .service = service,
             .calls = calls,
             .shape_calls = shape_calls,
@@ -636,6 +644,7 @@ pub const Posing = struct {
         for (meshes) |m| for (m.bones) |b| {
             _ = self.join(slot, b);
         };
+        if (self.reads_rest) self.readRest(slot, meshes);
         if (self.shape_calls == null) return;
         for (meshes) |m| {
             if (m.plain) continue;
@@ -647,6 +656,72 @@ pub const Posing = struct {
             };
             slot.renderer_count += 1;
         }
+    }
+
+    /// Each bone at rest, from its meshes' bind poses: a skinned one relative to the nearest skinned
+    /// one above it, with what's between as it is now. One that isn't skinned, as it is now.
+    fn readRest(self: *Posing, slot: *Actor, meshes: []const *const Mesh) void {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var bound: std.ArrayList(Bound) = .empty;
+        for (meshes) |m| {
+            if (m.plain) continue;
+            const b = self.boundOf(a, m.renderer) catch |err| {
+                log.debug("No rest pose from a mesh: {t}", .{err});
+                continue;
+            };
+            bound.append(a, b) catch break;
+        }
+        const n = slot.count;
+        const now = a.alloc(Mat4, n) catch return;
+        for (slot.nodes[0..n], now) |t, *m| m.* = Local.read(&self.calls, t).matrix();
+        for (0..n) |i| {
+            const l: Local = .of(restAt(slot, bound.items, now, i) orelse now[i]);
+            slot.rest[i] = .{ .position = l.position, .rotation = l.rotation, .scale = l.scale };
+        }
+        slot.rested = true;
+    }
+
+    /// Each of a mesh's bones where it was bound, in the mesh's space.
+    const Bound = std.AutoHashMapUnmanaged(Handle, Mat4);
+
+    fn boundOf(self: *Posing, a: std.mem.Allocator, renderer: Handle) !Bound {
+        const m = self.managed;
+        // Its own list, nulls and all, as the bind poses line up with it
+        const bones = try engine_.invoke(m, "UnityEngine.SkinnedMeshRenderer", "get_bones", renderer, &.{});
+        if (bones.kind != .object or bones.object == 0) return error.NoBones;
+        const held = try m.hold(bones.object);
+        defer m.release(held);
+        const mesh = try engine_.invoke(m, "UnityEngine.SkinnedMeshRenderer", "get_sharedMesh", renderer, &.{});
+        if (mesh.kind != .object or mesh.object == 0) return error.NoMesh;
+        const poses = try engine_.invoke(m, "UnityEngine.Mesh", "get_bindposes", engine_.handleOf(mesh.object), &.{});
+        if (poses.kind != .object or poses.object == 0) return error.NoBindPoses;
+        // Read straight away, before anything can move them
+        const binds = engine_.arrayOf(Mat4, poses.object);
+        const items = engine_.arrayItems(try m.heldAt(held));
+        var out: Bound = .empty;
+        for (items[0..@min(items.len, binds.len)], binds[0..@min(items.len, binds.len)]) |item, bind| {
+            if (item == 0) continue;
+            try out.put(a, engine_.handleOf(item), bind.inverse() orelse continue);
+        }
+        return out;
+    }
+
+    /// Node `i` at rest relative to its parent, if a mesh has it and something skinned above it.
+    fn restAt(slot: *const Actor, bound: []const Bound, now: []const Mat4, i: usize) ?Mat4 {
+        for (bound) |b| {
+            const own = b.get(slot.nodes[i]) orelse continue;
+            // What's between it and the skinned one above, as it is now
+            var between: Mat4 = .identity;
+            var k = slot.parents[i];
+            while (k >= 0) : (k = slot.parents[@intCast(k)]) {
+                const at: usize = @intCast(k);
+                if (b.get(slot.nodes[at])) |up| return own.mul(between.mul(up).inverse() orelse break);
+                between = between.mul(now[at]);
+            }
+        }
+        return null;
     }
 
     /// Reads each renderer's shape names again if its mesh isn't the one they came from, or one's
@@ -788,6 +863,7 @@ pub const Posing = struct {
             a.nodes[n] = a.nodes[i];
             a.node_holds[n] = a.node_holds[i];
             a.names[n] = a.names[i];
+            a.rest[n] = a.rest[i];
             a.parents[n] = if (p < 0) -1 else to[@intCast(p)];
             n += 1;
         }
@@ -853,6 +929,7 @@ pub const Posing = struct {
         var placed = to_world;
         const moved = a.parent == .none and self.service.place(id, &placed);
         sdk.scene.setSkeleton(id, a.name.get(), placed, s.bones[0..count]);
+        if (a.rested) sdk.scene.setRest(id, a.rest[0..count]);
         if (a.parent != .none) if (self.holder(a)) |h| sdk.scene.setAttached(id, idOf(h[0]), h[1]);
         self.service.pose(id, &s.matrices[0]);
         hand.end();
@@ -1040,6 +1117,24 @@ test "a posed matrix goes back to the same local transform" {
     const world = l.matrix().mul(parent.matrix());
     const again: Local = .of(world.mul(parent.matrix().inverse().?));
     try testing.expect(again.near(l));
+}
+
+test "a skinned bone's rest is relative to the skinned one above, through what's between as it is" {
+    var nodes = [_]Handle{ @fromBackingInt(@intCast(1)), @fromBackingInt(@intCast(2)), @fromBackingInt(@intCast(3)) };
+    var parents = [_]i32{ -1, 0, 1 };
+    const slot: Actor = .{ .count = 3, .nodes = &nodes, .parents = &parents };
+    const root: Local = .{ .position = .{ .y = 1 }, .rotation = .identity, .scale = .{ .x = 1, .y = 1, .z = 1 } };
+    const mid: Local = .{ .position = .{ .x = 0.5 }, .rotation = Quat.fromAxisAngle(.{ .z = 1 }, 0.4), .scale = .{ .x = 1, .y = 1, .z = 1 } };
+    const hand: Local = .{ .position = .{ .y = 2 }, .rotation = Quat.fromAxisAngle(.{ .x = 1 }, 0.9), .scale = .{ .x = 1, .y = 1, .z = 1 } };
+    // Only the root and hand are skinned, bound where they are
+    var bound: Posing.Bound = .empty;
+    defer bound.deinit(testing.allocator);
+    try bound.put(testing.allocator, nodes[0], root.matrix());
+    try bound.put(testing.allocator, nodes[2], hand.matrix().mul(mid.matrix()).mul(root.matrix()));
+    const now = [_]Mat4{ root.matrix(), mid.matrix(), .identity };
+    const got: Local = .of(Posing.restAt(&slot, &.{bound}, &now, 2).?);
+    try testing.expect(got.near(hand));
+    try testing.expectEqual(null, Posing.restAt(&slot, &.{bound}, &now, 1));
 }
 
 /// Pretend Unity objects for picking: each has its native at `m_CachedPtr`, a name as a C# string,

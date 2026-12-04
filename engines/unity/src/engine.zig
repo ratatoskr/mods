@@ -317,6 +317,15 @@ pub fn arrayItems(array: usize) []const usize {
     return items[0..len];
 }
 
+/// A C# array of plain structs, like a `Matrix4x4[]`. Main thread, before anything can collect or move it.
+pub fn arrayOf(comptime T: type, array: usize) []align(1) const T {
+    if (array == 0) return &.{};
+    const b = bindings orelse return &.{};
+    const len: usize = if (b.coreclr) @as(*const u32, @ptrFromInt(array + word)).* else @as(*const usize, @ptrFromInt(array + array_length)).*;
+    const items: [*]align(1) const T = @ptrFromInt(array + @as(usize, if (b.coreclr) 2 * word else array_items));
+    return items[0..len];
+}
+
 /// A C# `byte[]`'s bytes. Main thread, before anything can collect or move it.
 pub fn arrayBytes(array: usize) []const u8 {
     if (array == 0) return &.{};

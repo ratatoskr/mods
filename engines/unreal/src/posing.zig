@@ -23,6 +23,7 @@ const World = @import("ue/World.zig");
 const Meshes = @import("meshes.zig").Meshes;
 const morphs_ = @import("morphs.zig");
 const Morphs = morphs_.Morphs;
+const RefPose = @import("ue/RefPose.zig");
 
 const Mat4 = sdk.math.Mat4;
 const gpa = std.heap.smp_allocator;
@@ -95,6 +96,8 @@ const Skeleton = struct {
     /// Its mesh's slot in the object array, to tell it's still there without reading it.
     slot: u32,
     bones: []sdk.scene.Bone,
+    /// Each posed bone at rest, relative to its posed parent, or empty if that can't be read
+    rest: []sdk.scene.Transform = &.{},
     /// As the game last animated or placed it.
     base: []Mat4,
     /// One bone, its place. Nothing sets it again, so it gets the game's back once it isn't posed.
@@ -181,6 +184,8 @@ pub const Posing = struct {
     off: Offsets,
     /// Null if this Unreal's missing what blend shapes need.
     morphs: ?Morphs,
+    /// Null if meshes' rest poses can't be found.
+    ref_pose: ?RefPose,
     scratch: *Scratch,
     // Game thread only from here down
     skeletons: std.AutoHashMapUnmanaged(usize, Skeleton) = .empty,
@@ -245,6 +250,7 @@ pub const Posing = struct {
             .world = world,
             .off = off,
             .morphs = morphs,
+            .ref_pose = RefPose.find(ue, .{ .doubles = ue.layout.doubles }, skinned),
             .scratch = try Scratch.make(),
         };
     }
@@ -330,6 +336,7 @@ pub const Posing = struct {
         var placed = to_world;
         const moved = sk.holder == 0 and self.service.place(id, &placed);
         sdk.scene.setSkeleton(id, sk.name, placed, sk.bones);
+        if (sk.rest.len > 0) sdk.scene.setRest(id, sk.rest);
         if (sk.holder != 0) sdk.scene.setAttached(id, self.idOf(sk.holder), sk.bone_buf[0..sk.bone_len]);
         self.service.pose(id, &matrices[0]);
         // Back into the component's own space, from where it's moved to
@@ -677,6 +684,7 @@ pub const Posing = struct {
             .name = try a.dupe(u8, self.ue.nameOfLive(owner, &buf) orelse "?"),
             .slot = self.ue.objects.slotOf(component),
             .bones = bones,
+            .rest = try self.restOf(a, component, fnames, parents, map, bones),
             .base = try a.alloc(Mat4, n),
             .wrote = blk: {
                 const w = try a.alloc([wrote_kept]u64, n);
@@ -687,6 +695,28 @@ pub const Posing = struct {
             .shape_list = list.items,
             .arena = arena,
         };
+    }
+
+    /// The posed bones at rest, each relative to its posed parent, or empty if they can't be read.
+    fn restOf(self: *Posing, a: std.mem.Allocator, component: usize, fnames: []const FName, parents: []const i32, map: []const u32, bones: []const sdk.scene.Bone) ![]sdk.scene.Transform {
+        const ref = if (self.ref_pose) |*r| r else return &.{};
+        const total: u32 = @intCast(fnames.len);
+        const locals = try a.alloc(Mat4, total);
+        if (!ref.read(component, total, fnames[0], locals)) return &.{};
+        // In the component's space, for bones whose parent's left out
+        const space = try a.alloc(Mat4, total);
+        for (locals, parents, 0..) |l, p, i| space[i] = if (p >= 0) l.mul(space[@intCast(p)]) else l;
+        const out = try a.alloc(sdk.scene.Transform, map.len);
+        for (map, bones, out) |k, b, *t| {
+            const p: i32 = if (b.parent >= 0) @intCast(map[@intCast(b.parent)]) else -1;
+            const m = if (p == parents[k]) locals[k] else if (p >= 0) space[k].mul(space[@intCast(p)].inverse() orelse return &.{}) else space[k];
+            t.* = .{
+                .position = m.getTranslation(),
+                .rotation = m.rotation(),
+                .scale = .{ .x = m.row(0).xyz().length(), .y = m.row(1).xyz().length(), .z = m.row(2).xyz().length() },
+            };
+        }
+        return out;
     }
 
     fn boneName(self: *Posing, component: usize, index: i32) FName {

@@ -53,7 +53,7 @@ pub const Layout = struct {
     }
 
     /// A rotation of unit length and a scale that isn't flat, like a real transform.
-    fn plausible(self: Layout, mem: anytype, at: usize) bool {
+    pub fn plausible(self: Layout, mem: anytype, at: usize) bool {
         var buf: [0x60]u8 = undefined;
         if (!mem.bytes(at, buf[0..self.size()])) return false;
         const m = self.read(@intFromPtr(&buf));
